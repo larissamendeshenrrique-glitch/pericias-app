@@ -2,6 +2,8 @@
 // Etapa 1: entrar, sair, link de primeiro acesso e trava de login em todo o resto de /api.
 import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
+// @ts-ignore: arquivo JavaScript compartilhado com as telas
+import { analisarCNJ, NOME_UF, NOME_STATUS, NOME_POLO, soDigitos, formatarCNJ } from '../public/comum.js';
 
 type Env = { DB: any };
 type Usuario = { id: number; nome: string; email: string };
@@ -122,7 +124,7 @@ const exigirLogin = async (c: C, next: Next) => {
 // ---------- proteções gerais ----------
 
 app.onError((e, c) => {
-  if (e instanceof Erro) return c.json({ erro: e.message }, e.status as any);
+  if (e instanceof Erro) return c.json({ erro: e.message, ...((e as any).existente ? { existente: (e as any).existente } : {}) }, e.status as any);
   console.error(e);
   return c.json({ erro: 'Algo deu errado do nosso lado. Tente de novo em instantes.' }, 500);
 });
@@ -217,7 +219,326 @@ app.post('/api/acesso/:token', async (c) => {
 
 app.use('/api/*', exigirLogin);
 
-// As próximas etapas registram as rotas aqui (processos, prazos, fases, financeiro, painel).
+// ---------- Etapa 2: processos ----------
+
+const LIMITE = { curto: 120, medio: 200, longo: 4000, linhas: 30 };
+function texto(v: unknown, campo: string, max = LIMITE.medio, obrigatorio = false): string | null {
+  const s = typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : v == null ? '' : String(v).trim();
+  if (!s) {
+    if (obrigatorio) throw new Erro(400, `Preencha: ${campo}.`);
+    return null;
+  }
+  if (s.length > max) throw new Erro(400, `${campo}: texto longo demais (máximo ${max} caracteres).`);
+  return s;
+}
+function dataISO(v: unknown, campo: string): string | null {
+  if (v == null || v === '') return null;
+  const s = String(v);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  const d = m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])) : null;
+  if (!m || !d || d.getUTCDate() !== +m[3] || +m[1] < 1990 || +m[1] > 2100) throw new Erro(400, `${campo}: data inválida.`);
+  return s;
+}
+const idNum = (v: string) => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0) throw new Erro(404, 'Processo não encontrado.');
+  return n;
+};
+const dataBR = (s: string | null) => (s ? s.split('-').reverse().join('/') : '—');
+
+async function validarProcesso(c: C, d: Record<string, any>) {
+  const cnj = analisarCNJ(d.numero_cnj);
+  if (!cnj.valido) throw new Erro(400, `Número do processo: ${cnj.erro}`);
+  const uf = String(d.uf ?? '').toUpperCase();
+  if (!NOME_UF[uf]) throw new Erro(400, 'Escolha o estado do processo.');
+  const status = String(d.status ?? '');
+  if (!NOME_STATUS[status]) throw new Erro(400, 'Escolha o status do processo.');
+  let tipo: number | null = null;
+  if (d.tipo_pericia_id != null && d.tipo_pericia_id !== '') {
+    tipo = Number(d.tipo_pericia_id);
+    const existe = Number.isInteger(tipo) && await c.env.DB.prepare('SELECT 1 FROM tipos_pericia WHERE id = ?').bind(tipo).first();
+    if (!existe) throw new Erro(400, 'O tipo de perícia escolhido não existe mais. Escolha outro.');
+  }
+  const data_nomeacao = dataISO(d.data_nomeacao, 'Data de nomeação');
+  const data_aceitacao = dataISO(d.data_aceitacao, 'Data de aceitação');
+  if (data_nomeacao && data_aceitacao && data_aceitacao < data_nomeacao) {
+    throw new Erro(400, 'A data de aceitação não pode ser anterior à data de nomeação.');
+  }
+  const lista = (v: unknown, nome: string) => {
+    if (v == null) return [];
+    if (!Array.isArray(v)) throw new Erro(400, `${nome}: dados inválidos.`);
+    if (v.length > LIMITE.linhas) throw new Erro(400, `${nome}: no máximo ${LIMITE.linhas}.`);
+    return v;
+  };
+  const polo = (p: unknown, obrigatorio: boolean) => {
+    if ((p == null || p === '') && !obrigatorio) return null;
+    if (!NOME_POLO[String(p)]) throw new Erro(400, 'Escolha o polo (autor, réu ou outro).');
+    return String(p);
+  };
+  const partes = lista(d.partes, 'Partes')
+    .map((p: any) => ({ polo: polo(p?.polo, true), nome: texto(p?.nome, 'Nome da parte') }))
+    .filter((p) => p.nome);
+  const advogados = lista(d.advogados, 'Advogados')
+    .map((a: any) => {
+      const email = texto(a?.email, 'E-mail do advogado', LIMITE.curto);
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Erro(400, `E-mail do advogado inválido: ${email}`);
+      return {
+        nome: texto(a?.nome, 'Nome do advogado'),
+        oab: texto(a?.oab, 'OAB', 40),
+        polo: polo(a?.polo, false),
+        email,
+        telefone: texto(a?.telefone, 'Telefone do advogado', 40),
+      };
+    })
+    .filter((a) => a.nome || a.oab || a.email || a.telefone);
+  if (advogados.some((a) => !a.nome)) throw new Erro(400, 'Informe o nome de cada advogado.');
+  return {
+    numero_cnj: cnj.digitos as string,
+    uf,
+    tribunal: texto(d.tribunal, 'Tribunal', 40),
+    comarca: texto(d.comarca, 'Comarca', LIMITE.curto),
+    vara: texto(d.vara, 'Vara', LIMITE.curto),
+    tipo_pericia_id: tipo,
+    juiz: texto(d.juiz, 'Juiz', LIMITE.curto),
+    data_nomeacao,
+    data_aceitacao,
+    status,
+    partes,
+    advogados,
+  };
+}
+type Proc = Awaited<ReturnType<typeof validarProcesso>>;
+
+async function carregarProcesso(c: C, id: number) {
+  const p = await c.env.DB.prepare(
+    `SELECT p.*, t.nome AS tipo_pericia FROM processos p LEFT JOIN tipos_pericia t ON t.id = p.tipo_pericia_id WHERE p.id = ?`)
+    .bind(id).first();
+  if (!p) throw new Erro(404, 'Processo não encontrado.');
+  const [partes, advogados] = await c.env.DB.batch([
+    c.env.DB.prepare('SELECT polo, nome FROM partes WHERE processo_id = ? ORDER BY ordem, id').bind(id),
+    c.env.DB.prepare('SELECT nome, oab, polo, email, telefone FROM advogados WHERE processo_id = ? ORDER BY ordem, id').bind(id),
+  ]);
+  return { ...p, partes: partes.results, advogados: advogados.results };
+}
+
+// Descreve, campo a campo, o que mudou entre a versão guardada e a nova (para o histórico).
+async function diferencas(c: C, antes: any, depois: Proc) {
+  const nomeTipo = async (id: number | null) =>
+    id ? ((await c.env.DB.prepare('SELECT nome FROM tipos_pericia WHERE id = ?').bind(id).first())?.nome ?? '—') : '—';
+  const resumoPartes = (ps: any[]) => ps.map((p) => `${NOME_POLO[p.polo] ?? ''}: ${p.nome}`).join('; ') || '—';
+  const resumoAdv = (as: any[]) => as.map((a) => [a.nome, a.oab && `OAB ${a.oab}`, a.polo && NOME_POLO[a.polo], a.email, a.telefone]
+    .filter(Boolean).join(', ')).join('; ') || '—';
+  const campos: [string, string, string][] = [
+    ['Número', formatarCNJ(antes.numero_cnj), formatarCNJ(depois.numero_cnj)],
+    ['Estado', antes.uf, depois.uf],
+    ['Tribunal', antes.tribunal ?? '—', depois.tribunal ?? '—'],
+    ['Comarca', antes.comarca ?? '—', depois.comarca ?? '—'],
+    ['Vara', antes.vara ?? '—', depois.vara ?? '—'],
+    ['Tipo de perícia', await nomeTipo(antes.tipo_pericia_id), await nomeTipo(depois.tipo_pericia_id)],
+    ['Juiz', antes.juiz ?? '—', depois.juiz ?? '—'],
+    ['Data de nomeação', dataBR(antes.data_nomeacao), dataBR(depois.data_nomeacao)],
+    ['Data de aceitação', dataBR(antes.data_aceitacao), dataBR(depois.data_aceitacao)],
+    ['Status', NOME_STATUS[antes.status], NOME_STATUS[depois.status]],
+    ['Partes', resumoPartes(antes.partes), resumoPartes(depois.partes)],
+    ['Advogados', resumoAdv(antes.advogados), resumoAdv(depois.advogados)],
+  ];
+  return campos.filter(([, a, b]) => a !== b).map(([campo, de, para]) => ({ campo, de, para }));
+}
+
+function gravarFilhos(c: C, idSql: string, idParam: unknown, p: Proc) {
+  return [
+    ...p.partes.map((x, i) => c.env.DB.prepare(`INSERT INTO partes (processo_id, polo, nome, ordem) VALUES (${idSql}, ?, ?, ?)`)
+      .bind(idParam, x.polo, x.nome, i)),
+    ...p.advogados.map((x, i) => c.env.DB.prepare(
+      `INSERT INTO advogados (processo_id, nome, oab, polo, email, telefone, ordem) VALUES (${idSql}, ?, ?, ?, ?, ?, ?)`)
+      .bind(idParam, x.nome, x.oab, x.polo, x.email, x.telefone, i)),
+  ];
+}
+
+app.get('/api/processos', async (c) => {
+  const [procs, partes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT p.id, p.numero_cnj, p.uf, p.tribunal, p.comarca, p.vara, p.status, p.origem, p.conferido_em,
+              p.data_nomeacao, p.atualizado_em, t.nome AS tipo_pericia
+         FROM processos p LEFT JOIN tipos_pericia t ON t.id = p.tipo_pericia_id
+        ORDER BY p.uf, p.atualizado_em DESC`),
+    c.env.DB.prepare('SELECT processo_id, polo, nome FROM partes ORDER BY processo_id, ordem, id'),
+  ]);
+  const porProcesso = new Map<number, any[]>();
+  for (const x of partes.results as any[]) {
+    if (!porProcesso.has(x.processo_id)) porProcesso.set(x.processo_id, []);
+    porProcesso.get(x.processo_id)!.push({ polo: x.polo, nome: x.nome });
+  }
+  return c.json({ processos: (procs.results as any[]).map((p) => ({ ...p, partes: porProcesso.get(p.id) ?? [] })) });
+});
+
+app.get('/api/processos/opcoes', async (c) => {
+  // Valores já usados, para sugerir enquanto digita (comarca, vara, juiz).
+  const [comarcas, varas, juizes] = await c.env.DB.batch([
+    c.env.DB.prepare('SELECT DISTINCT comarca AS v FROM processos WHERE comarca IS NOT NULL ORDER BY comarca'),
+    c.env.DB.prepare('SELECT DISTINCT vara AS v FROM processos WHERE vara IS NOT NULL ORDER BY vara'),
+    c.env.DB.prepare('SELECT DISTINCT juiz AS v FROM processos WHERE juiz IS NOT NULL ORDER BY juiz'),
+  ]);
+  const vals = (r: any) => (r.results as any[]).map((x) => x.v);
+  return c.json({ comarcas: vals(comarcas), varas: vals(varas), juizes: vals(juizes) });
+});
+
+app.get('/api/processos/:id', async (c) => {
+  const id = idNum(c.req.param('id'));
+  const p = await carregarProcesso(c, id);
+  const [anot, hist] = await c.env.DB.batch([
+    c.env.DB.prepare('SELECT id, texto, criado_em FROM anotacoes WHERE processo_id = ? ORDER BY criado_em DESC, id DESC').bind(id),
+    c.env.DB.prepare('SELECT id, acao, detalhes, criado_em FROM processo_historico WHERE processo_id = ? ORDER BY criado_em DESC, id DESC').bind(id),
+  ]);
+  return c.json({
+    processo: p,
+    anotacoes: anot.results,
+    historico: (hist.results as any[]).map((h) => ({ ...h, detalhes: h.detalhes ? JSON.parse(h.detalhes) : null })),
+  });
+});
+
+async function cnjEmUso(c: C, digitos: string, excetoId = 0) {
+  const r = await c.env.DB.prepare('SELECT id FROM processos WHERE numero_cnj = ? AND id <> ?').bind(digitos, excetoId).first();
+  if (r) throw Object.assign(new Erro(409, `O processo ${formatarCNJ(digitos)} já está cadastrado.`), { existente: r.id });
+}
+
+app.post('/api/processos', async (c) => {
+  const p = await validarProcesso(c, await corpo(c));
+  await cnjEmUso(c, p.numero_cnj);
+  const ID = '(SELECT id FROM processos WHERE numero_cnj = ?)';
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO processos (numero_cnj, uf, tribunal, comarca, vara, tipo_pericia_id, juiz, data_nomeacao, data_aceitacao, status)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`)
+      .bind(p.numero_cnj, p.uf, p.tribunal, p.comarca, p.vara, p.tipo_pericia_id, p.juiz, p.data_nomeacao, p.data_aceitacao, p.status),
+    ...gravarFilhos(c, ID, p.numero_cnj, p),
+    c.env.DB.prepare(`INSERT INTO processo_historico (processo_id, acao) VALUES (${ID}, 'criado')`).bind(p.numero_cnj),
+  ]);
+  const novo = await c.env.DB.prepare('SELECT id FROM processos WHERE numero_cnj = ?').bind(p.numero_cnj).first();
+  return c.json({ id: novo.id }, 201);
+});
+
+app.put('/api/processos/:id', async (c) => {
+  const id = idNum(c.req.param('id'));
+  const antes = await carregarProcesso(c, id);
+  const p = await validarProcesso(c, await corpo(c));
+  await cnjEmUso(c, p.numero_cnj, id);
+  const mudancas = await diferencas(c, antes, p);
+  if (!mudancas.length) return c.json({ id, mudancas: 0 });
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE processos SET numero_cnj=?, uf=?, tribunal=?, comarca=?, vara=?, tipo_pericia_id=?, juiz=?,
+              data_nomeacao=?, data_aceitacao=?, status=?, atualizado_em=? WHERE id=?`)
+      .bind(p.numero_cnj, p.uf, p.tribunal, p.comarca, p.vara, p.tipo_pericia_id, p.juiz,
+        p.data_nomeacao, p.data_aceitacao, p.status, agora(), id),
+    c.env.DB.prepare('DELETE FROM partes WHERE processo_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM advogados WHERE processo_id = ?').bind(id),
+    ...gravarFilhos(c, '?', id, p),
+    c.env.DB.prepare(`INSERT INTO processo_historico (processo_id, acao, detalhes) VALUES (?, 'alterado', ?)`)
+      .bind(id, JSON.stringify(mudancas)),
+  ]);
+  return c.json({ id, mudancas: mudancas.length });
+});
+
+// Troca rápida de status, direto na página do processo.
+app.post('/api/processos/:id/status', async (c) => {
+  const id = idNum(c.req.param('id'));
+  const status = String((await corpo(c)).status ?? '');
+  if (!NOME_STATUS[status]) throw new Erro(400, 'Status inválido.');
+  const atual = await c.env.DB.prepare('SELECT status FROM processos WHERE id = ?').bind(id).first();
+  if (!atual) throw new Erro(404, 'Processo não encontrado.');
+  if (atual.status === status) return c.json({ ok: true });
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE processos SET status = ?, atualizado_em = ? WHERE id = ?').bind(status, agora(), id),
+    c.env.DB.prepare(`INSERT INTO processo_historico (processo_id, acao, detalhes) VALUES (?, 'alterado', ?)`)
+      .bind(id, JSON.stringify([{ campo: 'Status', de: NOME_STATUS[atual.status], para: NOME_STATUS[status] }])),
+  ]);
+  return c.json({ ok: true });
+});
+
+app.post('/api/processos/:id/conferido', async (c) => {
+  const id = idNum(c.req.param('id'));
+  const r = await c.env.DB.prepare('UPDATE processos SET conferido_em = ? WHERE id = ? AND conferido_em IS NULL').bind(agora(), id).run();
+  if (r.meta.changes) {
+    await c.env.DB.prepare(`INSERT INTO processo_historico (processo_id, acao) VALUES (?, 'conferido')`).bind(id).run();
+  }
+  return c.json({ ok: true });
+});
+
+app.delete('/api/processos/:id', async (c) => {
+  const id = idNum(c.req.param('id'));
+  const p = await c.env.DB.prepare('SELECT numero_cnj FROM processos WHERE id = ?').bind(id).first();
+  if (!p) throw new Erro(404, 'Processo não encontrado.');
+  // Exige o número digitado de novo, para não apagar por um toque acidental.
+  if (soDigitos((await corpo(c)).confirmacao) !== p.numero_cnj) {
+    throw new Erro(400, 'O número digitado não confere com o deste processo. Nada foi apagado.');
+  }
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM partes WHERE processo_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM advogados WHERE processo_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM anotacoes WHERE processo_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM processo_historico WHERE processo_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM processos WHERE id = ?').bind(id),
+  ]);
+  await auditar(c, 'processo_excluido', c.get('u').id, { processo_id: id, numero: formatarCNJ(p.numero_cnj) });
+  return c.json({ ok: true });
+});
+
+app.post('/api/processos/:id/anotacoes', async (c) => {
+  const id = idNum(c.req.param('id'));
+  const t = texto((await corpo(c)).texto, 'Anotação', LIMITE.longo, true);
+  if (!await c.env.DB.prepare('SELECT 1 FROM processos WHERE id = ?').bind(id).first()) throw new Erro(404, 'Processo não encontrado.');
+  await c.env.DB.prepare('INSERT INTO anotacoes (processo_id, texto) VALUES (?, ?)').bind(id, t).run();
+  return c.json({ ok: true }, 201);
+});
+
+app.delete('/api/processos/:id/anotacoes/:aid', async (c) => {
+  const id = idNum(c.req.param('id'));
+  const aid = idNum(c.req.param('aid'));
+  const a = await c.env.DB.prepare('SELECT texto FROM anotacoes WHERE id = ? AND processo_id = ?').bind(aid, id).first();
+  if (!a) throw new Erro(404, 'Anotação não encontrada.');
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM anotacoes WHERE id = ?').bind(aid),
+    c.env.DB.prepare(`INSERT INTO processo_historico (processo_id, acao, detalhes) VALUES (?, 'anotacao_excluida', ?)`)
+      .bind(id, JSON.stringify({ texto: String(a.texto).slice(0, 300) })),
+  ]);
+  return c.json({ ok: true });
+});
+
+// ---------- tipos de perícia ----------
+
+app.get('/api/tipos-pericia', async (c) => {
+  const r = await c.env.DB.prepare(
+    `SELECT t.id, t.nome, (SELECT COUNT(*) FROM processos p WHERE p.tipo_pericia_id = t.id) AS em_uso
+       FROM tipos_pericia t ORDER BY t.nome COLLATE NOCASE`).all();
+  return c.json({ tipos: r.results });
+});
+async function nomeTipoLivre(c: C, nome: string, excetoId = 0) {
+  if (await c.env.DB.prepare('SELECT 1 FROM tipos_pericia WHERE nome = ? AND id <> ?').bind(nome, excetoId).first()) {
+    throw new Erro(409, `Já existe o tipo "${nome}".`);
+  }
+}
+app.post('/api/tipos-pericia', async (c) => {
+  const nome = texto((await corpo(c)).nome, 'Nome do tipo', LIMITE.curto, true)!;
+  await nomeTipoLivre(c, nome);
+  const r = await c.env.DB.prepare('INSERT INTO tipos_pericia (nome) VALUES (?) RETURNING id').bind(nome).first();
+  return c.json({ id: r.id, nome }, 201);
+});
+app.put('/api/tipos-pericia/:id', async (c) => {
+  const id = idNum(c.req.param('id'));
+  const nome = texto((await corpo(c)).nome, 'Nome do tipo', LIMITE.curto, true)!;
+  await nomeTipoLivre(c, nome, id);
+  const r = await c.env.DB.prepare('UPDATE tipos_pericia SET nome = ? WHERE id = ?').bind(nome, id).run();
+  if (!r.meta.changes) throw new Erro(404, 'Tipo não encontrado.');
+  return c.json({ ok: true });
+});
+app.delete('/api/tipos-pericia/:id', async (c) => {
+  const id = idNum(c.req.param('id'));
+  const uso = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM processos WHERE tipo_pericia_id = ?').bind(id).first();
+  if (uso.n > 0) throw new Erro(409, `Este tipo está em ${uso.n} processo(s). Troque o tipo nesses processos ou renomeie, em vez de apagar.`);
+  await c.env.DB.prepare('DELETE FROM tipos_pericia WHERE id = ?').bind(id).run();
+  return c.json({ ok: true });
+});
 
 app.all('/api/*', (c) => c.json({ erro: 'Endereço não encontrado.' }, 404));
 

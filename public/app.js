@@ -1,26 +1,11 @@
 // Perícias — telas do aplicativo
 // Etapa 1: entrar, criar a senha pelo link de primeiro acesso, estrutura das telas e instalação no aparelho.
+// Etapa 2: processos (as telas ficam em processos.js).
 import { html, render, useState, useEffect } from './vendor/preact-htm.js';
+import { api } from './api.js';
+import { ListaProcessos, FormProcesso, DetalheProcesso, TiposPericia } from './processos.js';
 
 // ---------- utilidades ----------
-
-async function api(url, { method = 'GET', body } = {}) {
-  const falha = (texto, status) => Object.assign(new Error(texto), { status });
-  let r;
-  try {
-    r = await fetch(url, {
-      method, credentials: 'same-origin',
-      headers: body ? { 'Content-Type': 'application/json' } : {},
-      body: body ? JSON.stringify(body) : undefined,
-    });
-  } catch {
-    throw falha('Sem conexão. Confira a internet e tente de novo.', 0);
-  }
-  const d = await r.json().catch(() => ({}));
-  if (r.status === 401 && !url.startsWith('/api/auth/')) dispatchEvent(new Event('sessao-encerrada'));
-  if (!r.ok) throw falha(d.erro || 'Não foi possível concluir. Tente de novo.', r.status);
-  return d;
-}
 
 function useRota() {
   const ler = () => location.hash.replace(/^#/, '') || '/';
@@ -188,11 +173,6 @@ const PAGINAS = {
     'Distribuição dos processos por status e por estado',
     'Próximos prazos com selo de cor: Vencido, Hoje, Amanhã, N dias',
   ]} />`,
-  '/processos': () => html`<${EmBreve} titulo="Processos" etapa="2" itens=${[
-    'Cadastro com número CNJ conferido, tribunal, comarca, vara, partes, advogados e juiz',
-    'Lista separada por estado, só com os estados que têm processo',
-    'Busca por número, parte ou comarca, e histórico de alterações',
-  ]} />`,
   '/prazos': () => html`<${EmBreve} titulo="Prazos" etapa="3 e 4" itens=${[
     'Contagem em dias úteis a partir da intimação, com ajuste à mão',
     'Avisos 7 dias antes, 3 dias antes, na véspera e no dia, a partir das 10h',
@@ -264,6 +244,7 @@ function Ajustes({ usuario, saiu }) {
       <div class="linha-info"><span>Nome</span><span>${usuario.nome}</span></div>
       <div class="linha-info"><span>E-mail</span><span>${usuario.email}</span></div>
     </div>
+    <${TiposPericia} />
     <${Instalar} />
     <div class="cartao">
       <h2>Sair</h2>
@@ -276,10 +257,17 @@ function Ajustes({ usuario, saiu }) {
 // ---------- estrutura ----------
 
 function Estrutura({ rota, usuario, saiu }) {
-  const base = '/' + (rota.split('/')[1] || '');
-  const pagina = base === '/ajustes'
-    ? html`<${Ajustes} usuario=${usuario} saiu=${saiu} />`
-    : (PAGINAS[base] || PAGINAS['/'])();
+  const pedacos = rota.split('?')[0].split('/');
+  const base = '/' + (pedacos[1] || '');
+  let pagina;
+  if (base === '/ajustes') pagina = html`<${Ajustes} usuario=${usuario} saiu=${saiu} />`;
+  else if (base === '/processos') {
+    const id = /^\d+$/.test(pedacos[2] || '') ? Number(pedacos[2]) : null;
+    if (pedacos[2] === 'novo') pagina = html`<${FormProcesso} />`;
+    else if (id && pedacos[3] === 'editar') pagina = html`<${FormProcesso} key=${'e' + id} id=${id} />`;
+    else if (id) pagina = html`<${DetalheProcesso} key=${id} id=${id} aba=${pedacos[3]} />`;
+    else pagina = html`<${ListaProcessos} />`;
+  } else pagina = (PAGINAS[base] || PAGINAS['/'])();
   return html`<div class="app">
     <header class="topo">
       <img src="/icone.svg" alt="" />

@@ -13,3 +13,9 @@
   Cache-Control: no-cache
 /sw.js
   Cache-Control: no-cache
+/api.js
+  Cache-Control: no-cache
+/comum.js
+  Cache-Control: no-cache
+/processos.js
+  Cache-Control: no-cache

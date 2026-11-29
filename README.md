@@ -9,9 +9,21 @@ honorários e painel. O plano completo está no projeto "Perícias" do Claude (`
 |---|---|---|
 | Servidor | `src/index.ts` | Login e todas as regras (Cloudflare Workers + Hono) |
 | Telas | `public/` | O que aparece no iPhone e no computador (Preact, sem etapa de compilação) |
+| Regras comuns | `public/comum.js` | Número CNJ (dígito verificador módulo 97), estados e status — usado pelo servidor e pelas telas |
 | Banco | `migrations/` | Estrutura do banco `pericias-db` (Cloudflare D1) |
 
 Não há armazenamento de arquivos: o app não recebe arquivos.
+
+## Processos (Etapa 2)
+
+- Número CNJ conferido pelo dígito verificador; na Justiça Estadual o próprio número indica tribunal e estado.
+- Um número só pode ser cadastrado uma vez. A lista agrupa por estado, só com os estados que têm processo.
+- 9 status: Aguardando aceite, Aguardando honorários, Resposta à impugnação, Em andamento, Aguardando documentos,
+  Laudo entregue, Em esclarecimentos, Concluído (encerrado) e Encerrado sem laudo (encerrado).
+- Toda alteração fica no histórico do processo, campo a campo (valor antigo → novo), junto com as anotações.
+- Excluir exige digitar o número do processo de novo; a exclusão fica registrada em `auditoria`.
+- Tipos de perícia: lista editável em Ajustes; tipo em uso não pode ser apagado (só renomeado).
+- `origem = 'analise'` e `conferido_em` já existem para o cadastro automático da Etapa 8 (selo "Conferir").
 
 ## Acesso
 
