@@ -62,6 +62,19 @@ Não há armazenamento de arquivos: o app não recebe arquivos.
   Pós-laudo ↔ esclarecimentos. Ao concluir um, a tela PERGUNTA se conclui o outro; o servidor nunca faz isso sozinho.
 - Cada mudança vai para o histórico do processo (`processo_historico`, ação `fase`).
 
+## Financeiro (Etapa 6)
+
+- Valores em centavos (inteiros). Conversão e formatação em `public/comum.js` (`paraCentavos`, `reais`).
+- Honorários proposto, arbitrado e contratado: cada registro fica guardado; o vigente de cada tipo é o mais recente.
+  Horas × valor da hora preenche o total, que pode ser mudado.
+- Pendente = (arbitrado vigente + contratado vigente) − recebido bruto − baixas. Sem arbitrado nem contratado, não há pendente.
+- Recebimentos: bruto, retenções informadas (IR, INSS, ISS, outras; o app não calcula imposto), líquido, origem, marca de
+  adiantamento (art. 465, § 4º, do CPC) e ligação opcional com uma parcela (a parcela fica paga).
+- Parcelas mensais: divisão em partes iguais, centavos que sobram na última; mês sem o dia usa o último dia do mês.
+- "Dar baixa no saldo" (decisão de 29/11/2026): valor que não será recebido, com motivo; sai dos pendentes; pode ser desfeito.
+- Sem despesas e reembolsos (decisão de 29/11/2026: o trabalho é todo online).
+- Página Financeiro: receita pelo regime de caixa (data do recebimento), por mês, estado e tribunal; pendentes por processo.
+
 ## Acesso
 
 - Uma única usuária. O banco recusa uma segunda conta (gatilho `usuario_unico`) e não existe tela de cadastro.

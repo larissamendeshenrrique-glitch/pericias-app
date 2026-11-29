@@ -7,6 +7,7 @@ import {
 import { api } from './api.js';
 import { PrazosDoProcesso } from './prazos.js';
 import { FasesDoProcesso, BarraProgresso } from './fases.js';
+import { FinanceiroDoProcesso } from './financeiro.js';
 
 // ---------- utilidades ----------
 
@@ -294,7 +295,6 @@ export function FormProcesso({ id }) {
 
 const ABAS = [['resumo', 'Resumo'], ['prazos', 'Prazos'], ['fases', 'Fases'], ['financeiro', 'Financeiro'], ['historico', 'Histórico']];
 const EM_BREVE = {
-  financeiro: ['Etapa 6', 'Honorários propostos, arbitrados e recebidos, parcelas, retenções e despesas deste processo.'],
 };
 
 export function DetalheProcesso({ id, aba = 'resumo' }) {
@@ -335,6 +335,7 @@ export function DetalheProcesso({ id, aba = 'resumo' }) {
     ${atual === 'resumo' && html`<${Resumo} p=${p} recarregar=${recarregar} />`}
     ${atual === 'prazos' && html`<${PrazosDoProcesso} id=${id} mudou=${recarregar} />`}
     ${atual === 'fases' && html`<${FasesDoProcesso} id=${id} mudou=${recarregar} />`}
+    ${atual === 'financeiro' && html`<${FinanceiroDoProcesso} id=${id} mudou=${recarregar} />`}
     ${atual === 'historico' && html`<${Historico} id=${id} anotacoes=${dados.anotacoes} historico=${dados.historico} recarregar=${recarregar} />`}
     ${EM_BREVE[atual] && html`<div class="cartao"><span class="etiqueta">${EM_BREVE[atual][0]}</span><p>${EM_BREVE[atual][1]}</p></div>`}
   </div>`;
@@ -458,7 +459,7 @@ function Historico({ id, anotacoes, historico, recarregar }) {
             <button class="link-perigo pequeno" onClick=${() => apagarNota(i)}>Apagar anotação</button>`
           : i.acao === 'criado' ? html`<div>Processo cadastrado.</div>`
           : i.acao === 'conferido' ? html`<div>Dados conferidos com os autos.</div>`
-          : (i.acao === 'prazo' || i.acao === 'fase') ? html`<div>${i.detalhes?.texto}</div>`
+          : (i.acao === 'prazo' || i.acao === 'fase' || i.acao === 'financeiro') ? html`<div>${i.detalhes?.texto}</div>`
           : i.acao === 'anotacao_excluida' ? html`<div>Anotação apagada: <em>“${i.detalhes?.texto}”</em></div>`
           : html`<ul class="mudancas">${(i.detalhes || []).map((m) => html`<li><strong>${m.campo}:</strong> ${m.de} → ${m.para}</li>`)}</ul>`}
       </li>`)}

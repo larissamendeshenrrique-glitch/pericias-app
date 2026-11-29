@@ -5,6 +5,7 @@ import { html, render, useState, useEffect } from './vendor/preact-htm.js';
 import { api } from './api.js';
 import { ListaProcessos, FormProcesso, DetalheProcesso, TiposPericia } from './processos.js';
 import { PaginaPrazos } from './prazos.js';
+import { PaginaFinanceiro } from './financeiro.js';
 import { CartaoAvisos, CartaoCalendario, sincronizarAvisos } from './avisos.js';
 
 // ---------- utilidades ----------
@@ -181,11 +182,7 @@ const PAGINAS = {
     'Próximos prazos com selo de cor: Vencido, Hoje, Amanhã, N dias',
   ]} />`,
   '/prazos': () => html`<${PaginaPrazos} />`,
-  '/financeiro': () => html`<${EmBreve} titulo="Financeiro" etapa="6" itens=${[
-    'Honorários propostos, arbitrados, contratados e recebidos',
-    'Parcelas, adiantamentos, retenções, despesas e reembolsos',
-    'Receita por mês e por ano, bruta e líquida',
-  ]} />`,
+  '/financeiro': () => html`<${PaginaFinanceiro} />`,
 };
 
 // ---------- ajustes ----------

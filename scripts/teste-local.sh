@@ -191,6 +191,50 @@ confere "voltar para pendente" 1 "$(c -X PUT -H "$A" -H "$J" -d '{"situacao":"pe
 confere "histórico do processo registra as fases" 4 "$(c -H "$A" $B/api/processos/$PF | python3 -c "import sys,json; print(sum(h['acao']=='fase' for h in json.load(sys.stdin)['historico']))")"
 confere "excluir o processo apaga as fases" 0 "$(c -o /dev/null -X DELETE -H "$A" -H "$J" -d '{"confirmacao":"50063104220218130525"}' $B/api/processos/$PF; sql "SELECT COUNT(*) AS n FROM fases" | grep -o '"n": [0-9]*' | grep -o '[0-9]*$')"
 
+echo "Financeiro (Etapa 6)"
+PG=$(c -X POST -H "$A" -H "$J" -d '{"numero_cnj":"0721277-22.2024.8.07.0001","uf":"DF","tribunal":"TJDFT","status":"em_andamento"}' $B/api/processos | campo "['id']")
+confere "financeiro exige login" 401 "$(cod $B/api/processos/$PG/financeiro)"
+confere "sem honorários, pendente fica vazio" None "$(c -H "$A" $B/api/processos/$PG/financeiro | campo "['resumo']['pendente']")"
+confere "tipo de honorário inválido" 400 "$(cod -X POST -H "$A" -H "$J" -d '{"tipo":"chute","data":"2026-09-01","valor_centavos":100}' $B/api/processos/$PG/honorarios)"
+confere "proposta 300 h × R$ 460" 201 "$(cod -X POST -H "$A" -H "$J" -d '{"tipo":"proposto","data":"2026-09-01","horas":300,"valor_hora_centavos":46000,"valor_centavos":13800000}' $B/api/processos/$PG/honorarios)"
+confere "proposta revisada 246 h × R$ 400" 201 "$(cod -X POST -H "$A" -H "$J" -d '{"tipo":"proposto","data":"2026-09-20","horas":246,"valor_hora_centavos":40000,"valor_centavos":9840000,"observacao":"Após impugnação"}' $B/api/processos/$PG/honorarios)"
+confere "proposta vigente é a mais recente (R$ 98.400)" 9840000 "$(c -H "$A" $B/api/processos/$PG/financeiro | campo "['resumo']['proposto']")"
+confere "arbitrado R$ 98.400" 201 "$(cod -X POST -H "$A" -H "$J" -d '{"tipo":"arbitrado","data":"2026-10-01","valor_centavos":9840000}' $B/api/processos/$PG/honorarios)"
+confere "4 parcelas de R$ 24.600 a partir de 10/10" 201 "$(cod -X POST -H "$A" -H "$J" -d '{"quantidade":4,"primeiro_vencimento":"2026-10-10","valor_total_centavos":9840000}' $B/api/processos/$PG/parcelas)"
+confere "4ª parcela vence em 10/01/2027" 2027-01-10 "$(c -H "$A" $B/api/processos/$PG/financeiro | campo "['parcelas'][3]['vencimento']")"
+P1=$(c -H "$A" $B/api/processos/$PG/financeiro | campo "['parcelas'][0]['id']")
+P2=$(c -H "$A" $B/api/processos/$PG/financeiro | campo "['parcelas'][1]['id']")
+confere "recebimento com data futura é recusado" 400 "$(cod -X POST -H "$A" -H "$J" -d '{"data":"2099-01-01","bruto_centavos":100,"origem":"alvara"}' $B/api/processos/$PG/recebimentos)"
+confere "retenções acima do bruto são recusadas" 400 "$(cod -X POST -H "$A" -H "$J" -d '{"data":"2026-10-15","bruto_centavos":100,"ir_centavos":200,"origem":"alvara"}' $B/api/processos/$PG/recebimentos)"
+confere "adiantamento da 1ª parcela" 201 "$(cod -X POST -H "$A" -H "$J" -d "{\"data\":\"2026-10-15\",\"bruto_centavos\":2460000,\"origem\":\"alvara\",\"adiantamento\":true,\"parcela_id\":$P1}" $B/api/processos/$PG/recebimentos)"
+confere "a mesma parcela não pode ser paga duas vezes" 409 "$(cod -X POST -H "$A" -H "$J" -d "{\"data\":\"2026-10-16\",\"bruto_centavos\":100,\"origem\":\"alvara\",\"parcela_id\":$P1}" $B/api/processos/$PG/recebimentos)"
+confere "2ª parcela com IR R$ 3.690 e ISS R$ 1.230" 201 "$(cod -X POST -H "$A" -H "$J" -d "{\"data\":\"2026-11-12\",\"bruto_centavos\":2460000,\"ir_centavos\":369000,\"iss_centavos\":123000,\"origem\":\"alvara\",\"parcela_id\":$P2}" $B/api/processos/$PG/recebimentos)"
+F=$(c -H "$A" $B/api/processos/$PG/financeiro)
+confere "recebido bruto R$ 49.200" 4920000 "$(echo "$F" | campo "['resumo']['recebido_bruto']")"
+confere "retenções R$ 4.920" 492000 "$(echo "$F" | campo "['resumo']['retencoes']")"
+confere "líquido R$ 44.280" 4428000 "$(echo "$F" | campo "['resumo']['recebido_liquido']")"
+confere "adiantado R$ 24.600" 2460000 "$(echo "$F" | campo "['resumo']['adiantado']")"
+confere "pendente R$ 49.200" 4920000 "$(echo "$F" | campo "['resumo']['pendente']")"
+confere "parcela 1 aparece como paga" 2026-10-15 "$(echo "$F" | campo "['parcelas'][0]['paga_em']")"
+confere "parcela com recebimento não pode ser apagada" 409 "$(cod -X DELETE -H "$A" $B/api/parcelas/$P1)"
+confere "baixa maior que o pendente é recusada" 400 "$(cod -X POST -H "$A" -H "$J" -d '{"motivo":"teste","valor_centavos":9999999}' $B/api/processos/$PG/baixas)"
+confere "baixa sem motivo é recusada" 400 "$(cod -X POST -H "$A" -H "$J" -d '{"valor_centavos":1000000}' $B/api/processos/$PG/baixas)"
+confere "baixa de R$ 10.000 com motivo" 201 "$(cod -X POST -H "$A" -H "$J" -d '{"motivo":"Acordo entre as partes","valor_centavos":1000000}' $B/api/processos/$PG/baixas)"
+confere "pendente cai para R$ 39.200" 3920000 "$(c -H "$A" $B/api/processos/$PG/financeiro | campo "['resumo']['pendente']")"
+BX=$(c -H "$A" $B/api/processos/$PG/financeiro | campo "['baixas'][0]['id']")
+confere "desfazer a baixa" 200 "$(cod -X DELETE -H "$A" $B/api/baixas/$BX)"
+confere "pendente volta para R$ 49.200" 4920000 "$(c -H "$A" $B/api/processos/$PG/financeiro | campo "['resumo']['pendente']")"
+G=$(c -H "$A" "$B/api/financeiro?ano=2026")
+confere "receita bruta de 2026: R$ 49.200" 4920000 "$(echo "$G" | campo "['total']['bruto']")"
+confere "receita líquida de 2026: R$ 44.280" 4428000 "$(echo "$G" | campo "['total']['liquido']")"
+confere "novembro: R$ 24.600 bruto" 2460000 "$(echo "$G" | python3 -c "import sys,json; print([m['bruto'] for m in json.load(sys.stdin)['meses'] if m['mes']=='11'][0])")"
+confere "receita por estado (DF)" DF "$(echo "$G" | campo "['por_uf'][0]['chave']")"
+confere "pendentes por processo: R$ 49.200" 4920000 "$(echo "$G" | campo "['total_pendente']")"
+confere "próxima parcela em aberto é a 3ª" 3 "$(echo "$G" | campo "['pendentes'][0]['proxima_parcela']['numero']")"
+confere "2025 sem receita" 0 "$(c -H "$A" "$B/api/financeiro?ano=2025" | campo "['total']['bruto']")"
+confere "histórico registra o financeiro" 1 "$(c -H "$A" $B/api/processos/$PG | python3 -c "import sys,json; print(int(sum(h['acao']=='financeiro' for h in json.load(sys.stdin)['historico'])>=8))")"
+confere "excluir o processo apaga o financeiro" 0 "$(c -o /dev/null -X DELETE -H "$A" -H "$J" -d '{"confirmacao":"07212772220248070001"}' $B/api/processos/$PG; sql "SELECT (SELECT COUNT(*) FROM recebimentos)+(SELECT COUNT(*) FROM parcelas)+(SELECT COUNT(*) FROM honorarios_valores)+(SELECT COUNT(*) FROM baixas) AS n" | grep -o '"n": [0-9]*' | grep -o '[0-9]*$')"
+
 echo "Renovação automática do login"
 sql "UPDATE sessoes SET ultimo_uso_em = '2026-01-01T00:00:00Z', expira_em = strftime('%Y-%m-%dT%H:%M:%SZ','now','+5 days')" >/dev/null
 c -o /dev/null -H "$A" $B/api/avisos/agora

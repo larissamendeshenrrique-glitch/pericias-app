@@ -5,7 +5,7 @@ import type { Context, Next } from 'hono';
 // @ts-ignore: arquivo JavaScript compartilhado com as telas
 import { analisarCNJ, NOME_UF, NOME_STATUS, NOME_POLO, soDigitos, formatarCNJ, NOME_TIPO_PRAZO, NOME_FORMA,
   calcularVencimento, somarDiasUteis, dataValida, dataBR as dataBRc, hojeBR as hojeBRc, FASES, FASE_POR_ID,
-  progressoFases } from '../public/comum.js';
+  progressoFases, NOME_TIPO_HONORARIO, NOME_ORIGEM, reais, dividirParcelas, somarMeses, LIMITE_CENTAVOS } from '../public/comum.js';
 
 type Env = { DB: any };
 type Usuario = { id: number; nome: string; email: string };
@@ -656,6 +656,10 @@ app.delete('/api/processos/:id', async (c) => {
     c.env.DB.prepare('DELETE FROM avisos_enviados WHERE prazo_id IN (SELECT id FROM prazos WHERE processo_id = ?)').bind(id),
     c.env.DB.prepare('DELETE FROM prazos WHERE processo_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM fases WHERE processo_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM recebimentos WHERE processo_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM parcelas WHERE processo_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM honorarios_valores WHERE processo_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM baixas WHERE processo_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM partes WHERE processo_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM advogados WHERE processo_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM anotacoes WHERE processo_id = ?').bind(id),
@@ -775,6 +779,253 @@ app.put('/api/processos/:id/fases/:fase', async (c) => {
     c.env.DB.prepare('UPDATE processos SET atualizado_em = ? WHERE id = ?').bind(agora(), id),
   ]);
   return c.json({ ok: true, mudou: true });
+});
+
+
+// ---------- Etapa 6: financeiro ----------
+// Valores em centavos. Pendente = (arbitrado vigente + contratado vigente) − recebido bruto − baixas.
+// Sem despesas e reembolsos, por decisão da Larissa.
+
+function centavos(v: unknown, campo: string, obrigatorio = true): number {
+  if ((v == null || v === '') && !obrigatorio) return 0;
+  const n = Number(v);
+  if (!Number.isSafeInteger(n) || n < 0 || n > LIMITE_CENTAVOS) throw new Erro(400, `${campo}: valor inválido.`);
+  if (obrigatorio && n === 0) throw new Erro(400, `${campo}: informe um valor maior que zero.`);
+  return n;
+}
+async function exigirProcesso(c: C, id: number) {
+  const p = await c.env.DB.prepare('SELECT id, status FROM processos WHERE id = ?').bind(id).first();
+  if (!p) throw new Erro(404, 'Processo não encontrado.');
+  return p;
+}
+function histFin(c: C, id: number, textoHist: string) {
+  return [
+    c.env.DB.prepare(`INSERT INTO processo_historico (processo_id, acao, detalhes) VALUES (?, 'financeiro', ?)`)
+      .bind(id, JSON.stringify({ texto: textoHist })),
+    c.env.DB.prepare('UPDATE processos SET atualizado_em = ? WHERE id = ?').bind(agora(), id),
+  ];
+}
+async function financeiroDoProcesso(c: C, id: number) {
+  const db = c.env.DB;
+  const [v, pa, rc, bx] = await db.batch([
+    db.prepare('SELECT * FROM honorarios_valores WHERE processo_id = ? ORDER BY data DESC, id DESC').bind(id),
+    db.prepare(`SELECT p.*, (SELECT r.data FROM recebimentos r WHERE r.parcela_id = p.id ORDER BY r.data LIMIT 1) AS paga_em
+                  FROM parcelas p WHERE p.processo_id = ? ORDER BY p.numero, p.id`).bind(id),
+    db.prepare('SELECT * FROM recebimentos WHERE processo_id = ? ORDER BY data DESC, id DESC').bind(id),
+    db.prepare('SELECT * FROM baixas WHERE processo_id = ? ORDER BY data DESC, id DESC').bind(id),
+  ]);
+  const valores = v.results as any[], recebimentos = rc.results as any[], baixas = bx.results as any[];
+  const vigente = (t: string) => valores.find((x) => x.tipo === t) ?? null;
+  const proposto = vigente('proposto'), arbitrado = vigente('arbitrado'), contratado = vigente('contratado');
+  const base = (arbitrado?.valor_centavos ?? 0) + (contratado?.valor_centavos ?? 0);
+  const soma = (l: any[], f: (x: any) => number) => l.reduce((a, x) => a + f(x), 0);
+  const bruto = soma(recebimentos, (r) => r.bruto_centavos);
+  const retencoes = soma(recebimentos, (r) => r.ir_centavos + r.inss_centavos + r.iss_centavos + r.outras_centavos);
+  const baixado = soma(baixas, (b) => b.valor_centavos);
+  return {
+    valores, parcelas: pa.results, recebimentos, baixas,
+    resumo: {
+      proposto: proposto?.valor_centavos ?? null, arbitrado: arbitrado?.valor_centavos ?? null, contratado: contratado?.valor_centavos ?? null,
+      base, recebido_bruto: bruto, retencoes, recebido_liquido: bruto - retencoes,
+      adiantado: soma(recebimentos.filter((r) => r.adiantamento), (r) => r.bruto_centavos),
+      baixado, pendente: base ? Math.max(base - bruto - baixado, 0) : null, excedente: base ? Math.max(bruto + baixado - base, 0) : 0,
+    },
+  };
+}
+
+app.get('/api/processos/:id/financeiro', async (c) => {
+  const id = idNum(c.req.param('id'));
+  await exigirProcesso(c, id);
+  return c.json(await financeiroDoProcesso(c, id));
+});
+
+app.post('/api/processos/:id/honorarios', async (c) => {
+  const id = idNum(c.req.param('id'));
+  await exigirProcesso(c, id);
+  const d = await corpo(c);
+  const tipo = String(d.tipo ?? '');
+  if (!NOME_TIPO_HONORARIO[tipo]) throw new Erro(400, 'Escolha se o valor é proposto, arbitrado ou contratado.');
+  const data = dataISO(d.data, 'Data')!;
+  if (!data) throw new Erro(400, 'Informe a data.');
+  let horas: number | null = null;
+  if (d.horas != null && d.horas !== '') {
+    horas = Number(d.horas);
+    if (!Number.isFinite(horas) || horas <= 0 || horas > 10000) throw new Erro(400, 'Horas: valor inválido.');
+  }
+  const valorHora = d.valor_hora_centavos ? centavos(d.valor_hora_centavos, 'Valor da hora') : null;
+  const valor = centavos(d.valor_centavos, 'Valor total');
+  const observacao = texto(d.observacao, 'Observação', LIMITE.medio);
+  const nome = NOME_TIPO_HONORARIO[tipo].toLowerCase();
+  const detalhe = horas && valorHora ? ` (${String(horas).replace('.', ',')} h × ${reais(valorHora)})` : '';
+  await c.env.DB.batch([
+    c.env.DB.prepare(`INSERT INTO honorarios_valores (processo_id, tipo, data, horas, valor_hora_centavos, valor_centavos, observacao)
+                      VALUES (?,?,?,?,?,?,?)`).bind(id, tipo, data, horas, valorHora, valor, observacao),
+    ...histFin(c, id, `Honorário ${nome} registrado: ${reais(valor)}${detalhe}, em ${dataBRc(data)}${observacao ? ` — ${observacao}` : ''}.`),
+  ]);
+  return c.json({ ok: true }, 201);
+});
+app.delete('/api/honorarios/:hid', async (c) => {
+  const hid = idNum(c.req.param('hid'));
+  const h = await c.env.DB.prepare('SELECT * FROM honorarios_valores WHERE id = ?').bind(hid).first();
+  if (!h) throw new Erro(404, 'Valor não encontrado.');
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM honorarios_valores WHERE id = ?').bind(hid),
+    ...histFin(c, h.processo_id, `Honorário ${NOME_TIPO_HONORARIO[h.tipo].toLowerCase()} apagado: ${reais(h.valor_centavos)} de ${dataBRc(h.data)}.`),
+  ]);
+  return c.json({ ok: true });
+});
+
+app.post('/api/processos/:id/parcelas', async (c) => {
+  const id = idNum(c.req.param('id'));
+  await exigirProcesso(c, id);
+  const d = await corpo(c);
+  const n = Number(d.quantidade);
+  if (!Number.isInteger(n) || n < 1 || n > 60) throw new Erro(400, 'Quantidade de parcelas: de 1 a 60.');
+  const primeiro = dataISO(d.primeiro_vencimento, 'Primeiro vencimento');
+  if (!primeiro) throw new Erro(400, 'Informe o primeiro vencimento.');
+  const total = centavos(d.valor_total_centavos, 'Valor total');
+  if (total < n) throw new Erro(400, 'Valor total pequeno demais para essa quantidade de parcelas.');
+  const ultimo = (await c.env.DB.prepare('SELECT COALESCE(MAX(numero), 0) AS n FROM parcelas WHERE processo_id = ?').bind(id).first()).n;
+  const valores = dividirParcelas(total, n);
+  await c.env.DB.batch([
+    ...valores.map((v, i) => c.env.DB.prepare('INSERT INTO parcelas (processo_id, numero, vencimento, valor_centavos) VALUES (?,?,?,?)')
+      .bind(id, ultimo + i + 1, somarMeses(primeiro, i), v)),
+    ...histFin(c, id, `${n} parcela(s) prevista(s), total de ${reais(total)}, a partir de ${dataBRc(primeiro)}.`),
+  ]);
+  return c.json({ ok: true }, 201);
+});
+app.delete('/api/parcelas/:pid', async (c) => {
+  const pid = idNum(c.req.param('pid'));
+  const p = await c.env.DB.prepare('SELECT * FROM parcelas WHERE id = ?').bind(pid).first();
+  if (!p) throw new Erro(404, 'Parcela não encontrada.');
+  if (await c.env.DB.prepare('SELECT 1 FROM recebimentos WHERE parcela_id = ?').bind(pid).first()) {
+    throw new Erro(409, 'Esta parcela já tem recebimento lançado. Apague o recebimento antes.');
+  }
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM parcelas WHERE id = ?').bind(pid),
+    ...histFin(c, p.processo_id, `Parcela ${p.numero} apagada (${reais(p.valor_centavos)}, vencimento ${dataBRc(p.vencimento)}).`),
+  ]);
+  return c.json({ ok: true });
+});
+
+app.post('/api/processos/:id/recebimentos', async (c) => {
+  const id = idNum(c.req.param('id'));
+  await exigirProcesso(c, id);
+  const d = await corpo(c);
+  const data = dataISO(d.data, 'Data do recebimento');
+  if (!data) throw new Erro(400, 'Informe a data do recebimento.');
+  if (data > hojeBRc()) throw new Erro(400, 'A data do recebimento não pode ser depois de hoje.');
+  const bruto = centavos(d.bruto_centavos, 'Valor bruto');
+  const ir = centavos(d.ir_centavos, 'IR retido', false), inss = centavos(d.inss_centavos, 'INSS retido', false);
+  const iss = centavos(d.iss_centavos, 'ISS retido', false), outras = centavos(d.outras_centavos, 'Outras retenções', false);
+  if (ir + inss + iss + outras > bruto) throw new Erro(400, 'As retenções somam mais que o valor bruto.');
+  const origem = String(d.origem ?? '');
+  if (!NOME_ORIGEM[origem]) throw new Erro(400, 'Escolha a origem do pagamento.');
+  const adiantamento = d.adiantamento ? 1 : 0;
+  let parcela: any = null;
+  if (d.parcela_id) {
+    parcela = await c.env.DB.prepare('SELECT * FROM parcelas WHERE id = ? AND processo_id = ?').bind(Number(d.parcela_id), id).first();
+    if (!parcela) throw new Erro(400, 'Parcela não encontrada neste processo.');
+    if (await c.env.DB.prepare('SELECT 1 FROM recebimentos WHERE parcela_id = ?').bind(parcela.id).first()) {
+      throw new Erro(409, `A parcela ${parcela.numero} já está paga.`);
+    }
+  }
+  const observacao = texto(d.observacao, 'Observação', LIMITE.medio);
+  const ret = ir + inss + iss + outras;
+  await c.env.DB.batch([
+    c.env.DB.prepare(`INSERT INTO recebimentos (processo_id, data, bruto_centavos, ir_centavos, inss_centavos, iss_centavos, outras_centavos,
+                        origem, adiantamento, parcela_id, observacao) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(id, data, bruto, ir, inss, iss, outras, origem, adiantamento, parcela?.id ?? null, observacao),
+    ...histFin(c, id, `Recebimento de ${reais(bruto)} em ${dataBRc(data)} (${NOME_ORIGEM[origem]})` +
+      `${ret ? `, retenções de ${reais(ret)}, líquido ${reais(bruto - ret)}` : ''}${adiantamento ? ', adiantamento' : ''}` +
+      `${parcela ? `, parcela ${parcela.numero}` : ''}.`),
+  ]);
+  return c.json({ ok: true }, 201);
+});
+app.delete('/api/recebimentos/:rid', async (c) => {
+  const rid = idNum(c.req.param('rid'));
+  const r = await c.env.DB.prepare('SELECT * FROM recebimentos WHERE id = ?').bind(rid).first();
+  if (!r) throw new Erro(404, 'Recebimento não encontrado.');
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM recebimentos WHERE id = ?').bind(rid),
+    ...histFin(c, r.processo_id, `Recebimento apagado: ${reais(r.bruto_centavos)} de ${dataBRc(r.data)}.`),
+  ]);
+  return c.json({ ok: true });
+});
+
+app.post('/api/processos/:id/baixas', async (c) => {
+  const id = idNum(c.req.param('id'));
+  await exigirProcesso(c, id);
+  const d = await corpo(c);
+  const motivo = texto(d.motivo, 'Motivo da baixa', LIMITE.medio, true)!;
+  const data = dataISO(d.data || hojeBRc(), 'Data da baixa')!;
+  const { resumo } = await financeiroDoProcesso(c, id);
+  if (!resumo.pendente) throw new Erro(409, 'Não há saldo pendente para dar baixa.');
+  const valor = d.valor_centavos ? centavos(d.valor_centavos, 'Valor da baixa') : resumo.pendente;
+  if (valor > resumo.pendente) throw new Erro(400, `A baixa não pode passar do saldo pendente (${reais(resumo.pendente)}).`);
+  await c.env.DB.batch([
+    c.env.DB.prepare('INSERT INTO baixas (processo_id, data, valor_centavos, motivo) VALUES (?,?,?,?)').bind(id, data, valor, motivo),
+    ...histFin(c, id, `Baixa no saldo de ${reais(valor)} em ${dataBRc(data)}: ${motivo}.`),
+  ]);
+  return c.json({ ok: true }, 201);
+});
+app.delete('/api/baixas/:bid', async (c) => {
+  const bid = idNum(c.req.param('bid'));
+  const b = await c.env.DB.prepare('SELECT * FROM baixas WHERE id = ?').bind(bid).first();
+  if (!b) throw new Erro(404, 'Baixa não encontrada.');
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM baixas WHERE id = ?').bind(bid),
+    ...histFin(c, b.processo_id, `Baixa desfeita: ${reais(b.valor_centavos)} (${b.motivo}). O valor voltou para o pendente.`),
+  ]);
+  return c.json({ ok: true });
+});
+
+// Visão geral: receita pelo regime de caixa (data do recebimento), por mês, estado e tribunal; pendentes por processo.
+app.get('/api/financeiro', async (c) => {
+  const db = c.env.DB;
+  const hoje = hojeBRc();
+  const ano = /^\d{4}$/.test(c.req.query('ano') ?? '') ? c.req.query('ano')! : hoje.slice(0, 4);
+  const RET = 'r.ir_centavos + r.inss_centavos + r.iss_centavos + r.outras_centavos';
+  const [meses, ufs, tribs, anos, procs, vals, recs, bxs, parcs] = await db.batch([
+    db.prepare(`SELECT substr(r.data, 6, 2) AS mes, SUM(r.bruto_centavos) AS bruto, SUM(${RET}) AS retencoes, COUNT(*) AS qtd
+                  FROM recebimentos r WHERE substr(r.data, 1, 4) = ? GROUP BY mes ORDER BY mes`).bind(ano),
+    db.prepare(`SELECT p.uf AS chave, SUM(r.bruto_centavos) AS bruto, SUM(${RET}) AS retencoes FROM recebimentos r
+                  JOIN processos p ON p.id = r.processo_id WHERE substr(r.data, 1, 4) = ? GROUP BY p.uf ORDER BY bruto DESC`).bind(ano),
+    db.prepare(`SELECT COALESCE(p.tribunal, 'Não informado') AS chave, SUM(r.bruto_centavos) AS bruto, SUM(${RET}) AS retencoes
+                  FROM recebimentos r JOIN processos p ON p.id = r.processo_id WHERE substr(r.data, 1, 4) = ?
+                 GROUP BY chave ORDER BY bruto DESC`).bind(ano),
+    db.prepare(`SELECT DISTINCT substr(data, 1, 4) AS ano FROM recebimentos ORDER BY ano DESC`),
+    db.prepare(`SELECT p.id, p.numero_cnj, p.uf, p.tribunal, p.comarca, p.status,
+                  (SELECT nome FROM partes WHERE processo_id = p.id AND polo = 'autor' ORDER BY ordem, id LIMIT 1) AS autor,
+                  (SELECT nome FROM partes WHERE processo_id = p.id AND polo = 'reu' ORDER BY ordem, id LIMIT 1) AS reu
+                  FROM processos p`),
+    db.prepare(`SELECT processo_id, tipo, valor_centavos FROM honorarios_valores ORDER BY data DESC, id DESC`),
+    db.prepare(`SELECT processo_id, SUM(bruto_centavos) AS bruto FROM recebimentos GROUP BY processo_id`),
+    db.prepare(`SELECT processo_id, SUM(valor_centavos) AS v FROM baixas GROUP BY processo_id`),
+    db.prepare(`SELECT p.processo_id, p.numero, p.vencimento, p.valor_centavos FROM parcelas p
+                 WHERE NOT EXISTS (SELECT 1 FROM recebimentos r WHERE r.parcela_id = p.id) ORDER BY p.vencimento`),
+  ]);
+  // vigente de cada tipo por processo = o primeiro na ordem (mais recente)
+  const vig = new Map<string, number>();
+  for (const v of vals.results as any[]) { const k = `${v.processo_id}|${v.tipo}`; if (!vig.has(k)) vig.set(k, v.valor_centavos); }
+  const rec = new Map((recs.results as any[]).map((r) => [r.processo_id, r.bruto]));
+  const bx = new Map((bxs.results as any[]).map((b) => [b.processo_id, b.v]));
+  const proxParcela = new Map<number, any>();
+  for (const p of parcs.results as any[]) if (!proxParcela.has(p.processo_id)) proxParcela.set(p.processo_id, p);
+  const pendentes = (procs.results as any[]).map((p) => {
+    const base = (vig.get(`${p.id}|arbitrado`) ?? 0) + (vig.get(`${p.id}|contratado`) ?? 0);
+    const pendente = base ? Math.max(base - (rec.get(p.id) ?? 0) - (bx.get(p.id) ?? 0), 0) : 0;
+    return { ...p, base, recebido: rec.get(p.id) ?? 0, pendente, proxima_parcela: proxParcela.get(p.id) ?? null };
+  }).filter((p) => p.pendente > 0).sort((a, b) => b.pendente - a.pendente);
+  const m = meses.results as any[];
+  const total = m.reduce((a, x) => ({ bruto: a.bruto + x.bruto, retencoes: a.retencoes + x.retencoes }), { bruto: 0, retencoes: 0 });
+  const listaAnos = [...new Set([hoje.slice(0, 4), ano, ...(anos.results as any[]).map((a) => a.ano)])].sort().reverse();
+  return c.json({
+    ano, anos: listaAnos, meses: m, por_uf: ufs.results, por_tribunal: tribs.results,
+    total: { ...total, liquido: total.bruto - total.retencoes },
+    mes_atual: m.find((x) => `${ano}-${x.mes}` === hoje.slice(0, 7)) ?? null,
+    pendentes, total_pendente: pendentes.reduce((a, p) => a + p.pendente, 0),
+  });
 });
 
 // ---------- Etapa 4: avisos de prazo ----------

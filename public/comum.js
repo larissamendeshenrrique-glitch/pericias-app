@@ -237,3 +237,45 @@ export function progressoFases(fases) {
   const feitas = fases.filter((f) => f.situacao === 'feita').length;
   return { feitas, aplicaveis, pct: aplicaveis ? Math.round((feitas / aplicaveis) * 100) : 0 };
 }
+
+// ---------- Etapa 6: financeiro ----------
+// Valores sempre em centavos (número inteiro), para não haver erro de arredondamento.
+// Sem despesas e reembolsos, por decisão da Larissa (29/11/2026): o trabalho é todo online.
+
+export const TIPOS_HONORARIO = [['proposto', 'Proposto'], ['arbitrado', 'Arbitrado'], ['contratado', 'Contratado']];
+export const NOME_TIPO_HONORARIO = Object.fromEntries(TIPOS_HONORARIO);
+export const ORIGENS = [['alvara', 'Alvará / depósito judicial'], ['estado', 'Estado (gratuidade)'], ['parte', 'Parte'], ['outro', 'Outro']];
+export const NOME_ORIGEM = Object.fromEntries(ORIGENS);
+export const LIMITE_CENTAVOS = 100_000_000_00; // R$ 100 milhões
+
+const fmtReais = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+export const reais = (centavos) => fmtReais.format((Number(centavos) || 0) / 100);
+
+// "1.234,56" → 123456 · "1234,5" → 123450 · "1234.56" → 123456 · "1.234" → 123400. Inválido → null.
+export function paraCentavos(texto) {
+  let s = String(texto ?? '').trim().replace(/^R\$\s*/i, '').replace(/\s/g, '');
+  if (!s) return null;
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+  if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
+  const [int, dec = ''] = s.split('.');
+  const c = Number(int) * 100 + Number((dec + '00').slice(0, 2));
+  return Number.isSafeInteger(c) && c <= LIMITE_CENTAVOS ? c : null;
+}
+// 123456 → "1.234,56" (para preencher campos)
+export const centavosParaTexto = (c) => (c == null ? '' : (c / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+
+// Divide um total em N parcelas iguais; os centavos que sobram vão para a última.
+export function dividirParcelas(total, n) {
+  const base = Math.floor(total / n);
+  return Array.from({ length: n }, (_, i) => (i === n - 1 ? total - base * (n - 1) : base));
+}
+// Mesmo dia nos meses seguintes; se o mês não tem o dia (ex.: 31), usa o último dia do mês.
+export function somarMeses(s, n) {
+  const [a, m, d] = s.split('-').map(Number);
+  const alvo = new Date(Date.UTC(a, m - 1 + n, 1));
+  const ultimo = new Date(Date.UTC(alvo.getUTCFullYear(), alvo.getUTCMonth() + 1, 0)).getUTCDate();
+  alvo.setUTCDate(Math.min(d, ultimo));
+  return alvo.toISOString().slice(0, 10);
+}
+export const somaRetencoes = (r) => (r.ir_centavos || 0) + (r.inss_centavos || 0) + (r.iss_centavos || 0) + (r.outras_centavos || 0);
