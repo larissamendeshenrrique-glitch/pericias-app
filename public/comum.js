@@ -210,3 +210,30 @@ export function situacaoPrazo(vencimento, concluido, hoje = hojeBR()) {
   if (n <= 7) return { classe: 'ate7', texto: `${n} dias`, n };
   return { classe: 'longe', texto: `${n} dias`, n };
 }
+
+// ---------- Etapa 5: fases da perícia ----------
+// As 12 fases, na ordem do trabalho. "prazo" liga a fase ao tipo de prazo correspondente:
+// ao concluir um, o app pergunta se quer concluir o outro (nunca conclui sozinho).
+export const FASES = [
+  { id: 'nomeacao', nome: 'Nomeação', controle: 'Confirmar nomeação' },
+  { id: 'aceitacao', nome: 'Aceitação', controle: 'Apresentar manifestação', prazo: 'aceite' },
+  { id: 'honorarios', nome: 'Honorários', controle: 'Elaborar proposta', prazo: 'proposta_honorarios' },
+  { id: 'planejamento', nome: 'Planejamento', controle: 'Definir procedimentos' },
+  { id: 'documentacao', nome: 'Documentação', controle: 'Solicitar documentos' },
+  { id: 'diligencias', nome: 'Diligências', controle: 'Registrar solicitações e respostas' },
+  { id: 'analise', nome: 'Análise', controle: 'Examinar documentos' },
+  { id: 'calculos', nome: 'Cálculos', controle: 'Elaborar memórias de cálculo' },
+  { id: 'quesitos', nome: 'Quesitos', controle: 'Responder individualmente' },
+  { id: 'laudo', nome: 'Laudo', controle: 'Elaborar e revisar' },
+  { id: 'entrega', nome: 'Entrega', controle: 'Protocolar laudo', prazo: 'entrega_laudo' },
+  { id: 'pos_laudo', nome: 'Pós-laudo', controle: 'Responder esclarecimentos', prazo: 'esclarecimentos' },
+];
+export const FASE_POR_ID = Object.fromEntries(FASES.map((f) => [f.id, f]));
+export const FASE_DO_PRAZO = Object.fromEntries(FASES.filter((f) => f.prazo).map((f) => [f.prazo, f]));
+
+// Progresso: fases feitas sobre as que se aplicam ao processo.
+export function progressoFases(fases) {
+  const aplicaveis = fases.filter((f) => f.situacao !== 'nao_se_aplica').length;
+  const feitas = fases.filter((f) => f.situacao === 'feita').length;
+  return { feitas, aplicaveis, pct: aplicaveis ? Math.round((feitas / aplicaveis) * 100) : 0 };
+}

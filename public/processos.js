@@ -6,6 +6,7 @@ import {
 } from './comum.js';
 import { api } from './api.js';
 import { PrazosDoProcesso } from './prazos.js';
+import { FasesDoProcesso, BarraProgresso } from './fases.js';
 
 // ---------- utilidades ----------
 
@@ -293,7 +294,6 @@ export function FormProcesso({ id }) {
 
 const ABAS = [['resumo', 'Resumo'], ['prazos', 'Prazos'], ['fases', 'Fases'], ['financeiro', 'Financeiro'], ['historico', 'Histórico']];
 const EM_BREVE = {
-  fases: ['Etapa 5', 'Checklist das 12 fases da perícia, com barra de progresso.'],
   financeiro: ['Etapa 6', 'Honorários propostos, arbitrados e recebidos, parcelas, retenções e despesas deste processo.'],
 };
 
@@ -317,6 +317,7 @@ export function DetalheProcesso({ id, aba = 'resumo' }) {
       <div>
         <h1 class="proc-num grande">${formatarCNJ(p.numero_cnj)}</h1>
         <p class="discreto">${[p.tribunal, p.comarca, p.vara].filter(Boolean).join(' · ') || NOME_UF[p.uf]}</p>
+        <a href=${`#/processos/${id}/fases`} class="sem-sublinhado"><${BarraProgresso} p=${dados.fases} compacta /></a>
       </div>
       <div class="cabeca-acoes">
         <${Status} s=${p.status} />
@@ -332,7 +333,8 @@ export function DetalheProcesso({ id, aba = 'resumo' }) {
         aria-current=${a === atual ? 'page' : undefined}>${n}</a>`)}
     </nav>
     ${atual === 'resumo' && html`<${Resumo} p=${p} recarregar=${recarregar} />`}
-    ${atual === 'prazos' && html`<${PrazosDoProcesso} id=${id} />`}
+    ${atual === 'prazos' && html`<${PrazosDoProcesso} id=${id} mudou=${recarregar} />`}
+    ${atual === 'fases' && html`<${FasesDoProcesso} id=${id} mudou=${recarregar} />`}
     ${atual === 'historico' && html`<${Historico} id=${id} anotacoes=${dados.anotacoes} historico=${dados.historico} recarregar=${recarregar} />`}
     ${EM_BREVE[atual] && html`<div class="cartao"><span class="etiqueta">${EM_BREVE[atual][0]}</span><p>${EM_BREVE[atual][1]}</p></div>`}
   </div>`;
@@ -456,7 +458,7 @@ function Historico({ id, anotacoes, historico, recarregar }) {
             <button class="link-perigo pequeno" onClick=${() => apagarNota(i)}>Apagar anotação</button>`
           : i.acao === 'criado' ? html`<div>Processo cadastrado.</div>`
           : i.acao === 'conferido' ? html`<div>Dados conferidos com os autos.</div>`
-          : i.acao === 'prazo' ? html`<div>${i.detalhes?.texto}</div>`
+          : (i.acao === 'prazo' || i.acao === 'fase') ? html`<div>${i.detalhes?.texto}</div>`
           : i.acao === 'anotacao_excluida' ? html`<div>Anotação apagada: <em>“${i.detalhes?.texto}”</em></div>`
           : html`<ul class="mudancas">${(i.detalhes || []).map((m) => html`<li><strong>${m.campo}:</strong> ${m.de} → ${m.para}</li>`)}</ul>`}
       </li>`)}

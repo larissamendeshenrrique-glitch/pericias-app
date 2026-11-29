@@ -4,7 +4,7 @@ import { html, useState, useEffect, useMemo } from './vendor/preact-htm.js';
 import { api } from './api.js';
 import {
   TIPOS_PRAZO, NOME_TIPO_PRAZO, FORMAS_CONTAGEM, calcularVencimento, resumoPulados, situacaoPrazo,
-  dataBR, dataBRSemana, hojeBR, motivoNaoConta, somarDias, formatarCNJ,
+  dataBR, dataBRSemana, hojeBR, motivoNaoConta, somarDias, formatarCNJ, FASE_DO_PRAZO,
 } from './comum.js';
 
 // ---------- peças comuns ----------
@@ -174,7 +174,17 @@ function CartaoPrazo({ z, eventos, recarregar, editar }) {
         ? html`<button class="botao secundario pequeno" disabled=${ocupado}
             onClick=${() => agir(() => api(`/api/prazos/${z.id}/reabrir`, { method: 'POST' }))}>Reabrir</button>`
         : html`<button class="botao pequeno" disabled=${ocupado}
-              onClick=${() => agir(() => api(`/api/prazos/${z.id}/concluir`, { method: 'POST' }))}>✓ Concluir</button>
+              onClick=${() => agir(async () => {
+                await api(`/api/prazos/${z.id}/concluir`, { method: 'POST' });
+                // prazo ligado a uma fase: pergunta se marca a fase como feita (nunca marca sozinho)
+                const fase = FASE_DO_PRAZO[z.tipo];
+                if (!fase) return;
+                const { fases } = await api(`/api/processos/${z.processo_id}/fases`);
+                const atual = fases.find((f) => f.fase === fase.id);
+                if (atual && atual.situacao !== 'feita' && confirm(`Marcar também a fase "${fase.nome}" como feita, com a data de hoje?`)) {
+                  await api(`/api/processos/${z.processo_id}/fases/${fase.id}`, { method: 'PUT', body: { situacao: 'feita', data: hojeBR(), observacao: atual.observacao } });
+                }
+              })}>✓ Concluir</button>
             <button class="botao secundario pequeno" onClick=${() => setProrrogando(!prorrogando)}>Prorrogar</button>
             <button class="botao secundario pequeno" onClick=${() => editar(z)}>Editar</button>`}
       <button class="link-perigo" onClick=${() => confirm(`Excluir o prazo "${rotuloPrazo(z)}"? Use isto só para prazo cadastrado por engano; para prazo cumprido, use Concluir.`)
@@ -211,17 +221,19 @@ function CartaoPrazo({ z, eventos, recarregar, editar }) {
 
 // ---------- aba Prazos do processo ----------
 
-export function PrazosDoProcesso({ id }) {
+export function PrazosDoProcesso({ id, mudou }) {
   const [dados, setDados] = useState(null);
   const [erro, setErro] = useState('');
   const [modo, setModo] = useState(null); // null | 'novo' | objeto do prazo em edição
   const carregar = () => api(`/api/processos/${id}/prazos`).then(setDados).catch((x) => setErro(x.message));
+  // depois de qualquer mudança, atualiza também o cabeçalho e o histórico do processo
+  const recarregar = () => { carregar(); mudou?.(); };
   useEffect(() => { carregar(); }, [id]);
   if (erro) return html`<${Erro} msg=${erro} />`;
   if (!dados) return html`<p class="carregando">Carregando…</p>`;
   const abertos = dados.prazos.filter((z) => !z.concluido_em);
   const feitos = dados.prazos.filter((z) => z.concluido_em);
-  const pronto = () => { setModo(null); carregar(); };
+  const pronto = () => { setModo(null); recarregar(); };
   return html`<div>
     <div class="barra-titulo">
       <p class="discreto sem-margem">Data de nomeação: <strong>${dados.data_nomeacao ? dataBR(dados.data_nomeacao) : 'não informada'}</strong>
@@ -231,10 +243,10 @@ export function PrazosDoProcesso({ id }) {
     ${modo && html`<${FormPrazo} key=${modo === 'novo' ? 'novo' : modo.id} processoId=${id} prazo=${modo === 'novo' ? null : modo}
       salvo=${pronto} cancelar=${() => setModo(null)} />`}
     ${!modo && abertos.length === 0 && html`<div class="cartao vazio"><p class="discreto">Nenhum prazo em aberto neste processo.</p></div>`}
-    ${!modo && abertos.map((z) => html`<${CartaoPrazo} key=${z.id} z=${z} eventos=${dados.eventos} recarregar=${carregar} editar=${setModo} />`)}
+    ${!modo && abertos.map((z) => html`<${CartaoPrazo} key=${z.id} z=${z} eventos=${dados.eventos} recarregar=${recarregar} editar=${setModo} />`)}
     ${!modo && feitos.length > 0 && html`<details class="concluidos">
       <summary>Concluídos (${feitos.length})</summary>
-      ${feitos.map((z) => html`<${CartaoPrazo} key=${z.id} z=${z} eventos=${dados.eventos} recarregar=${carregar} editar=${setModo} />`)}
+      ${feitos.map((z) => html`<${CartaoPrazo} key=${z.id} z=${z} eventos=${dados.eventos} recarregar=${recarregar} editar=${setModo} />`)}
     </details>`}
   </div>`;
 }

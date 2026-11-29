@@ -1,8 +1,8 @@
 // Perícias — cópia das telas do app no aparelho, para ele abrir rápido e mostrar um aviso claro sem internet.
 // Os dados (processos, prazos, valores) nunca ficam guardados aqui: vêm sempre do servidor.
 
-const APP = 'lm-app-v5';
-const ESSENCIAIS = ['/', '/app.js', '/api.js', '/comum.js', '/processos.js', '/prazos.js', '/avisos.js', '/estilo.css', '/vendor/preact-htm.js', '/manifest.webmanifest',
+const APP = 'lm-app-v6';
+const ESSENCIAIS = ['/', '/app.js', '/api.js', '/comum.js', '/processos.js', '/prazos.js', '/fases.js', '/avisos.js', '/estilo.css', '/vendor/preact-htm.js', '/manifest.webmanifest',
   '/icone.svg', '/icone-192.png', '/logo.png'];
 
 self.addEventListener('install', (e) => e.waitUntil((async () => {

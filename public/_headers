@@ -23,3 +23,5 @@
   Cache-Control: no-cache
 /avisos.js
   Cache-Control: no-cache
+/fases.js
+  Cache-Control: no-cache

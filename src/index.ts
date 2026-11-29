@@ -4,7 +4,8 @@ import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 // @ts-ignore: arquivo JavaScript compartilhado com as telas
 import { analisarCNJ, NOME_UF, NOME_STATUS, NOME_POLO, soDigitos, formatarCNJ, NOME_TIPO_PRAZO, NOME_FORMA,
-  calcularVencimento, somarDiasUteis, dataValida, dataBR as dataBRc, hojeBR as hojeBRc } from '../public/comum.js';
+  calcularVencimento, somarDiasUteis, dataValida, dataBR as dataBRc, hojeBR as hojeBRc, FASES, FASE_POR_ID,
+  progressoFases } from '../public/comum.js';
 
 type Env = { DB: any };
 type Usuario = { id: number; nome: string; email: string };
@@ -402,6 +403,7 @@ app.get('/api/processos/:id', async (c) => {
   ]);
   return c.json({
     processo: p,
+    fases: progressoFases(await lerFases(c, id)),
     anotacoes: anot.results,
     historico: (hist.results as any[]).map((h) => ({ ...h, detalhes: h.detalhes ? JSON.parse(h.detalhes) : null })),
   });
@@ -653,6 +655,7 @@ app.delete('/api/processos/:id', async (c) => {
     c.env.DB.prepare('DELETE FROM prazo_eventos WHERE prazo_id IN (SELECT id FROM prazos WHERE processo_id = ?)').bind(id),
     c.env.DB.prepare('DELETE FROM avisos_enviados WHERE prazo_id IN (SELECT id FROM prazos WHERE processo_id = ?)').bind(id),
     c.env.DB.prepare('DELETE FROM prazos WHERE processo_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM fases WHERE processo_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM partes WHERE processo_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM advogados WHERE processo_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM anotacoes WHERE processo_id = ?').bind(id),
@@ -719,6 +722,61 @@ app.delete('/api/tipos-pericia/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+
+// ---------- Etapa 5: fases ----------
+
+async function lerFases(c: C, id: number) {
+  const { results } = await c.env.DB.prepare('SELECT fase, situacao, data, observacao, atualizado_em FROM fases WHERE processo_id = ?').bind(id).all();
+  const por = Object.fromEntries((results as any[]).map((f) => [f.fase, f]));
+  return FASES.map((f: any) => ({ fase: f.id, situacao: 'pendente', data: null, observacao: null, ...(por[f.id] || {}) }));
+}
+
+app.get('/api/processos/:id/fases', async (c) => {
+  const id = idNum(c.req.param('id'));
+  if (!await c.env.DB.prepare('SELECT 1 FROM processos WHERE id = ?').bind(id).first()) throw new Erro(404, 'Processo não encontrado.');
+  const fases = await lerFases(c, id);
+  // prazos em aberto, para a pergunta "concluir também o prazo?"
+  const { results: prazos } = await c.env.DB.prepare(
+    'SELECT id, tipo, descricao, vencimento FROM prazos WHERE processo_id = ? AND concluido_em IS NULL ORDER BY vencimento').bind(id).all();
+  return c.json({ fases, progresso: progressoFases(fases), prazos_abertos: prazos });
+});
+
+app.put('/api/processos/:id/fases/:fase', async (c) => {
+  const id = idNum(c.req.param('id'));
+  const fase = FASE_POR_ID[c.req.param('fase')];
+  if (!fase) throw new Erro(404, 'Fase não encontrada.');
+  if (!await c.env.DB.prepare('SELECT 1 FROM processos WHERE id = ?').bind(id).first()) throw new Erro(404, 'Processo não encontrado.');
+  const d = await corpo(c);
+  const situacao = String(d.situacao ?? '');
+  if (!['pendente', 'feita', 'nao_se_aplica'].includes(situacao)) throw new Erro(400, 'Situação da fase inválida.');
+  let data: string | null = null;
+  if (situacao === 'feita') {
+    data = dataISO(d.data || hojeBRc(), 'Data da fase')!;
+    if (data > hojeBRc()) throw new Erro(400, 'A data em que a fase foi feita não pode ser depois de hoje.');
+  }
+  const observacao = texto(d.observacao, 'Observação da fase', 500);
+  const antes = (await lerFases(c, id)).find((f) => f.fase === fase.id)!;
+  if (antes.situacao === situacao && (antes.data ?? null) === data && (antes.observacao ?? null) === observacao) {
+    return c.json({ ok: true, mudou: false });
+  }
+  const partes: string[] = [];
+  if (antes.situacao !== situacao || (situacao === 'feita' && antes.data !== data)) {
+    partes.push(situacao === 'feita' ? `marcada como feita em ${dataBRc(data)}`
+      : situacao === 'nao_se_aplica' ? 'marcada como "não se aplica"' : 'voltou para pendente');
+  }
+  if ((antes.observacao ?? null) !== observacao) partes.push(observacao ? `observação: "${observacao}"` : 'observação apagada');
+  await c.env.DB.batch([
+    c.env.DB.prepare(`INSERT INTO fases (processo_id, fase, situacao, data, observacao, atualizado_em) VALUES (?, ?, ?, ?, ?, ?)
+                      ON CONFLICT (processo_id, fase) DO UPDATE SET situacao = excluded.situacao, data = excluded.data,
+                        observacao = excluded.observacao, atualizado_em = excluded.atualizado_em`)
+      .bind(id, fase.id, situacao, data, observacao, agora()),
+    c.env.DB.prepare(`INSERT INTO processo_historico (processo_id, acao, detalhes) VALUES (?, 'fase', ?)`)
+      .bind(id, JSON.stringify({ texto: `Fase ${fase.nome}: ${partes.join('; ')}.` })),
+    c.env.DB.prepare('UPDATE processos SET atualizado_em = ? WHERE id = ?').bind(agora(), id),
+  ]);
+  return c.json({ ok: true, mudou: true });
+});
+
 // ---------- Etapa 4: avisos de prazo ----------
 // O servidor manda um aviso VAZIO, assinado com a chave do app (VAPID), ao serviço de notificações do aparelho
 // (Apple, Google, Microsoft, Mozilla). O aparelho acorda, pergunta ao app o que avisar e mostra a notificação.
@@ -765,8 +823,9 @@ async function enviarAvisos(env: Env) {
   let enviados = 0, falhas = 0;
   if (!inscricoes.length) return { enviados, falhas, aparelhos: 0 };
   const chaves = await chavesAvisos(db);
+  // contato exigido pelo serviço de avisos: o próprio endereço do app (gravado quando um aparelho liga os avisos)
   const origem = await lerConfig(db, 'avisos_origem');
-  const contato = typeof origem === 'string' && origem.startsWith('https://') ? origem : 'mailto:larimendesh@hotmail.com';
+  const contato = typeof origem === 'string' && /^https?:\/\//.test(origem) ? origem : 'https://pericias-app.workers.dev';
   const assinaturas = new Map<string, string>();
   const ops: any[] = [];
   for (const i of inscricoes as any[]) {

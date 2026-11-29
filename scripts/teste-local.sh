@@ -172,6 +172,25 @@ confere "desligado não abre mais" 404 "$(cod "$B$CAM2")"
 confere "remover aparelho" 200 "$(cod -X POST -H "$A" -H "$J" -d '{"endpoint":"http://127.0.0.1:8799/push/computador"}' $B/api/avisos/inscricoes/remover)"
 confere "sobra 1 aparelho" 1 "$(c -H "$A" $B/api/avisos | campo "['inscricoes'].__len__()")"
 
+echo "Fases (Etapa 5)"
+PF=$(c -X POST -H "$A" -H "$J" -d '{"numero_cnj":"5006310-42.2021.8.13.0525","uf":"MG","status":"em_andamento"}' $B/api/processos | campo "['id']")
+confere "fases exigem login" 401 "$(cod $B/api/processos/$PF/fases)"
+confere "processo novo tem as 12 fases pendentes" 12 "$(c -H "$A" $B/api/processos/$PF/fases | python3 -c "import sys,json; print(sum(f['situacao']=='pendente' for f in json.load(sys.stdin)['fases']))")"
+confere "ordem começa em Nomeação" nomeacao "$(c -H "$A" $B/api/processos/$PF/fases | campo "['fases'][0]['fase']")"
+confere "fase inexistente" 404 "$(cod -X PUT -H "$A" -H "$J" -d '{"situacao":"feita"}' $B/api/processos/$PF/fases/inventada)"
+confere "situação inválida" 400 "$(cod -X PUT -H "$A" -H "$J" -d '{"situacao":"talvez"}' $B/api/processos/$PF/fases/nomeacao)"
+confere "data no futuro é recusada" 400 "$(cod -X PUT -H "$A" -H "$J" -d '{"situacao":"feita","data":"2099-01-01"}' $B/api/processos/$PF/fases/nomeacao)"
+confere "marcar feita sem data usa hoje" "$(TZ=America/Sao_Paulo date +%F)" "$(c -X PUT -H "$A" -H "$J" -d '{"situacao":"feita"}' $B/api/processos/$PF/fases/nomeacao >/dev/null; c -H "$A" $B/api/processos/$PF/fases | campo "['fases'][0]['data']")"
+c -o /dev/null -X PUT -H "$A" -H "$J" -d '{"situacao":"feita","data":"2026-11-02"}' $B/api/processos/$PF/fases/aceitacao
+c -o /dev/null -X PUT -H "$A" -H "$J" -d '{"situacao":"nao_se_aplica","observacao":"Sem diligências externas"}' $B/api/processos/$PF/fases/diligencias
+confere "progresso: 2 feitas de 11 que se aplicam" "2/11" "$(c -H "$A" $B/api/processos/$PF/fases | python3 -c "import sys,json; p=json.load(sys.stdin)['progresso']; print(f\"{p['feitas']}/{p['aplicaveis']}\")")"
+confere "progresso aparece na página do processo" 18 "$(c -H "$A" $B/api/processos/$PF | campo "['fases']['pct']")"
+confere "observação guardada" "Sem diligências externas" "$(c -H "$A" $B/api/processos/$PF/fases | campo "['fases'][5]['observacao']")"
+confere "salvar igual não polui o histórico" False "$(c -X PUT -H "$A" -H "$J" -d '{"situacao":"feita","data":"2026-11-02"}' $B/api/processos/$PF/fases/aceitacao | campo "['mudou']")"
+confere "voltar para pendente" 1 "$(c -X PUT -H "$A" -H "$J" -d '{"situacao":"pendente"}' $B/api/processos/$PF/fases/aceitacao >/dev/null; c -H "$A" $B/api/processos/$PF/fases | python3 -c "import sys,json; print(int(json.load(sys.stdin)['fases'][1]['data'] is None))")"
+confere "histórico do processo registra as fases" 4 "$(c -H "$A" $B/api/processos/$PF | python3 -c "import sys,json; print(sum(h['acao']=='fase' for h in json.load(sys.stdin)['historico']))")"
+confere "excluir o processo apaga as fases" 0 "$(c -o /dev/null -X DELETE -H "$A" -H "$J" -d '{"confirmacao":"50063104220218130525"}' $B/api/processos/$PF; sql "SELECT COUNT(*) AS n FROM fases" | grep -o '"n": [0-9]*' | grep -o '[0-9]*$')"
+
 echo "Renovação automática do login"
 sql "UPDATE sessoes SET ultimo_uso_em = '2026-01-01T00:00:00Z', expira_em = strftime('%Y-%m-%dT%H:%M:%SZ','now','+5 days')" >/dev/null
 c -o /dev/null -H "$A" $B/api/avisos/agora

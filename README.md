@@ -54,6 +54,14 @@ Não há armazenamento de arquivos: o app não recebe arquivos.
   O código pode ser trocado (o antigo para de funcionar) ou desligado em Ajustes.
 - Teste local da rotina: `wrangler dev --local --test-scheduled` e `curl http://127.0.0.1:8787/cdn-cgi/handler/scheduled`.
 
+## Fases (Etapa 5)
+
+- As 12 fases ficam em `public/comum.js` (`FASES`), na ordem do trabalho. Fase sem linha na tabela `fases` está pendente.
+- Situações: pendente, feita (com data, nunca no futuro) ou "não se aplica". Progresso = feitas / fases que se aplicam.
+- Fases ligadas a prazos: Aceitação ↔ aceite, Honorários ↔ proposta de honorários, Entrega ↔ entrega do laudo,
+  Pós-laudo ↔ esclarecimentos. Ao concluir um, a tela PERGUNTA se conclui o outro; o servidor nunca faz isso sozinho.
+- Cada mudança vai para o histórico do processo (`processo_historico`, ação `fase`).
+
 ## Acesso
 
 - Uma única usuária. O banco recusa uma segunda conta (gatilho `usuario_unico`) e não existe tela de cadastro.
