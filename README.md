@@ -62,6 +62,8 @@ Não há armazenamento de arquivos: o app não recebe arquivos.
   servidor.
 - Senha guardada com PBKDF2-SHA256 (100.000 rodadas, sal próprio). Mínimo de 8 caracteres, com letras e números.
 - Sessão de 30 dias por aparelho, em cookie `lm_sessao` (HttpOnly, Secure, SameSite=Lax); no banco fica só o hash.
+  Renovação automática (decisão de 29/11/2026): cada uso do app (conferido no máximo de hora em hora) estende por mais
+  30 dias; a consulta do celular ao receber um aviso (`/api/avisos/agora`) não conta como uso.
 - 5 senhas erradas bloqueiam novas entradas por 15 minutos. Sessões já abertas continuam valendo.
 - Criar a senha (ou uma nova) derruba as sessões abertas e invalida outros links pendentes.
 - Esqueceu a senha: `bash scripts/novo-acesso.sh <endereço do app> redefinir_senha` mostra o link e o SQL; o SQL é

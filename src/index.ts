@@ -110,8 +110,17 @@ async function carregarUsuario(c: C): Promise<Usuario | null> {
        FROM sessoes s JOIN usuarios u ON u.id = s.usuario_id
       WHERE s.id = ? AND s.expira_em > ? AND u.ativo = 1`).bind(id, agora()).first();
   if (!r) return null;
+  // Renovação automática (decidida pela Larissa em 29/11/2026): enquanto o app é usado, o login vale mais 30 dias
+  // a partir do último uso. A consulta que o celular faz ao receber um aviso NÃO conta como uso.
+  // Confere no máximo uma vez por hora.
   if (!r.ultimo_uso_em || Date.now() - Date.parse(r.ultimo_uso_em) > 36e5) {
-    await c.env.DB.prepare('UPDATE sessoes SET ultimo_uso_em = ? WHERE id = ?').bind(agora(), id).run();
+    if (c.req.path === '/api/avisos/agora') {
+      await c.env.DB.prepare('UPDATE sessoes SET ultimo_uso_em = ? WHERE id = ?').bind(agora(), id).run();
+    } else {
+      await c.env.DB.prepare('UPDATE sessoes SET ultimo_uso_em = ?, expira_em = ? WHERE id = ?')
+        .bind(agora(), daqui(DIAS_SESSAO * DIA), id).run();
+      c.header('Set-Cookie', cookieSessao(token, DIAS_SESSAO * 86400));
+    }
   }
   return { id: r.id, nome: r.nome, email: r.email };
 }

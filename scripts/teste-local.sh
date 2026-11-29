@@ -172,6 +172,16 @@ confere "desligado não abre mais" 404 "$(cod "$B$CAM2")"
 confere "remover aparelho" 200 "$(cod -X POST -H "$A" -H "$J" -d '{"endpoint":"http://127.0.0.1:8799/push/computador"}' $B/api/avisos/inscricoes/remover)"
 confere "sobra 1 aparelho" 1 "$(c -H "$A" $B/api/avisos | campo "['inscricoes'].__len__()")"
 
+echo "Renovação automática do login"
+sql "UPDATE sessoes SET ultimo_uso_em = '2026-01-01T00:00:00Z', expira_em = strftime('%Y-%m-%dT%H:%M:%SZ','now','+5 days')" >/dev/null
+c -o /dev/null -H "$A" $B/api/avisos/agora
+confere "consulta do aviso no celular não renova o login" 0 "$(sql "SELECT COUNT(*) AS n FROM sessoes WHERE expira_em > strftime('%Y-%m-%dT%H:%M:%SZ','now','+6 days')" | grep -o '"n": [0-9]*' | grep -o '[0-9]*$')"
+sql "UPDATE sessoes SET ultimo_uso_em = '2026-01-01T00:00:00Z'" >/dev/null
+RC=$(c -D - -o /dev/null -H "$A" $B/api/auth/eu | grep -i '^set-cookie' | tr -d '\r')
+confere "usar o app renova o cookie por 30 dias" 1 "$(echo "$RC" | grep -c 'Max-Age=2592000')"
+confere "usar o app renova a sessão no banco (mais de 29 dias)" 1 "$(sql "SELECT COUNT(*) AS n FROM sessoes WHERE expira_em > strftime('%Y-%m-%dT%H:%M:%SZ','now','+29 days')" | grep -o '"n": [0-9]*' | grep -o '[0-9]*$')"
+confere "dentro da mesma hora não renova de novo" 0 "$(c -D - -o /dev/null -H "$A" $B/api/auth/eu | grep -ci '^set-cookie')"
+
 echo "Sair"
 confere "sair responde ok" 200 "$(cod -X POST -H "$A" $B/api/auth/sair)"
 confere "depois de sair a sessão não vale mais" None "$(c -H "$A" $B/api/auth/eu | campo "['usuario']")"
