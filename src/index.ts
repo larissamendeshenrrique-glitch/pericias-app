@@ -367,6 +367,7 @@ function gravarFilhos(c: C, idSql: string, idParam: unknown, p: Proc) {
 }
 
 app.get('/api/processos', async (c) => {
+  await processarImportacoes(c.env);
   const [procs, partes] = await c.env.DB.batch([
     c.env.DB.prepare(
       `SELECT p.id, p.numero_cnj, p.uf, p.tribunal, p.comarca, p.vara, p.status, p.origem, p.conferido_em,
@@ -664,6 +665,7 @@ app.delete('/api/processos/:id', async (c) => {
     c.env.DB.prepare('DELETE FROM advogados WHERE processo_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM anotacoes WHERE processo_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM processo_historico WHERE processo_id = ?').bind(id),
+    c.env.DB.prepare('UPDATE importacoes SET processo_id = NULL WHERE processo_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM processos WHERE id = ?').bind(id),
   ]);
   await auditar(c, 'processo_excluido', c.get('u').id, { processo_id: id, numero: formatarCNJ(p.numero_cnj) });
@@ -980,21 +982,9 @@ app.delete('/api/baixas/:bid', async (c) => {
   return c.json({ ok: true });
 });
 
-// Visão geral: receita pelo regime de caixa (data do recebimento), por mês, estado e tribunal; pendentes por processo.
-app.get('/api/financeiro', async (c) => {
-  const db = c.env.DB;
-  const hoje = hojeBRc();
-  const ano = /^\d{4}$/.test(c.req.query('ano') ?? '') ? c.req.query('ano')! : hoje.slice(0, 4);
-  const RET = 'r.ir_centavos + r.inss_centavos + r.iss_centavos + r.outras_centavos';
-  const [meses, ufs, tribs, anos, procs, vals, recs, bxs, parcs] = await db.batch([
-    db.prepare(`SELECT substr(r.data, 6, 2) AS mes, SUM(r.bruto_centavos) AS bruto, SUM(${RET}) AS retencoes, COUNT(*) AS qtd
-                  FROM recebimentos r WHERE substr(r.data, 1, 4) = ? GROUP BY mes ORDER BY mes`).bind(ano),
-    db.prepare(`SELECT p.uf AS chave, SUM(r.bruto_centavos) AS bruto, SUM(${RET}) AS retencoes FROM recebimentos r
-                  JOIN processos p ON p.id = r.processo_id WHERE substr(r.data, 1, 4) = ? GROUP BY p.uf ORDER BY bruto DESC`).bind(ano),
-    db.prepare(`SELECT COALESCE(p.tribunal, 'Não informado') AS chave, SUM(r.bruto_centavos) AS bruto, SUM(${RET}) AS retencoes
-                  FROM recebimentos r JOIN processos p ON p.id = r.processo_id WHERE substr(r.data, 1, 4) = ?
-                 GROUP BY chave ORDER BY bruto DESC`).bind(ano),
-    db.prepare(`SELECT DISTINCT substr(data, 1, 4) AS ano FROM recebimentos ORDER BY ano DESC`),
+// Pendentes de cada processo (a mesma conta da aba Financeiro), usados na página Financeiro e no Painel.
+async function pendentesPorProcesso(db: any) {
+  const [procs, vals, recs, bxs, parcs] = await db.batch([
     db.prepare(`SELECT p.id, p.numero_cnj, p.uf, p.tribunal, p.comarca, p.status,
                   (SELECT nome FROM partes WHERE processo_id = p.id AND polo = 'autor' ORDER BY ordem, id LIMIT 1) AS autor,
                   (SELECT nome FROM partes WHERE processo_id = p.id AND polo = 'reu' ORDER BY ordem, id LIMIT 1) AS reu
@@ -1012,11 +1002,30 @@ app.get('/api/financeiro', async (c) => {
   const bx = new Map((bxs.results as any[]).map((b) => [b.processo_id, b.v]));
   const proxParcela = new Map<number, any>();
   for (const p of parcs.results as any[]) if (!proxParcela.has(p.processo_id)) proxParcela.set(p.processo_id, p);
-  const pendentes = (procs.results as any[]).map((p) => {
+  return (procs.results as any[]).map((p) => {
     const base = (vig.get(`${p.id}|arbitrado`) ?? 0) + (vig.get(`${p.id}|contratado`) ?? 0);
     const pendente = base ? Math.max(base - (rec.get(p.id) ?? 0) - (bx.get(p.id) ?? 0), 0) : 0;
     return { ...p, base, recebido: rec.get(p.id) ?? 0, pendente, proxima_parcela: proxParcela.get(p.id) ?? null };
   }).filter((p) => p.pendente > 0).sort((a, b) => b.pendente - a.pendente);
+}
+
+// Visão geral: receita pelo regime de caixa (data do recebimento), por mês, estado e tribunal; pendentes por processo.
+app.get('/api/financeiro', async (c) => {
+  const db = c.env.DB;
+  const hoje = hojeBRc();
+  const ano = /^\d{4}$/.test(c.req.query('ano') ?? '') ? c.req.query('ano')! : hoje.slice(0, 4);
+  const RET = 'r.ir_centavos + r.inss_centavos + r.iss_centavos + r.outras_centavos';
+  const [meses, ufs, tribs, anos] = await db.batch([
+    db.prepare(`SELECT substr(r.data, 6, 2) AS mes, SUM(r.bruto_centavos) AS bruto, SUM(${RET}) AS retencoes, COUNT(*) AS qtd
+                  FROM recebimentos r WHERE substr(r.data, 1, 4) = ? GROUP BY mes ORDER BY mes`).bind(ano),
+    db.prepare(`SELECT p.uf AS chave, SUM(r.bruto_centavos) AS bruto, SUM(${RET}) AS retencoes FROM recebimentos r
+                  JOIN processos p ON p.id = r.processo_id WHERE substr(r.data, 1, 4) = ? GROUP BY p.uf ORDER BY bruto DESC`).bind(ano),
+    db.prepare(`SELECT COALESCE(p.tribunal, 'Não informado') AS chave, SUM(r.bruto_centavos) AS bruto, SUM(${RET}) AS retencoes
+                  FROM recebimentos r JOIN processos p ON p.id = r.processo_id WHERE substr(r.data, 1, 4) = ?
+                 GROUP BY chave ORDER BY bruto DESC`).bind(ano),
+    db.prepare(`SELECT DISTINCT substr(data, 1, 4) AS ano FROM recebimentos ORDER BY ano DESC`),
+  ]);
+  const pendentes = await pendentesPorProcesso(db);
   const m = meses.results as any[];
   const total = m.reduce((a, x) => ({ bruto: a.bruto + x.bruto, retencoes: a.retencoes + x.retencoes }), { bruto: 0, retencoes: 0 });
   const listaAnos = [...new Set([hoje.slice(0, 4), ano, ...(anos.results as any[]).map((a) => a.ano)])].sort().reverse();
@@ -1025,6 +1034,201 @@ app.get('/api/financeiro', async (c) => {
     total: { ...total, liquido: total.bruto - total.retencoes },
     mes_atual: m.find((x) => `${ano}-${x.mes}` === hoje.slice(0, 7)) ?? null,
     pendentes, total_pendente: pendentes.reduce((a, p) => a + p.pendente, 0),
+  });
+});
+
+// ---------- Etapa 7: painel ----------
+
+app.get('/api/painel', async (c) => {
+  const db = c.env.DB;
+  await processarImportacoes(c.env);
+  const hoje = hojeBRc();
+  const ENC = "('concluido','encerrado_sem_laudo')";
+  const [porStatus, porUf, prazos, contagem, mes, andamento, conferir, importErros] = await db.batch([
+    db.prepare('SELECT status, COUNT(*) AS n FROM processos GROUP BY status'),
+    db.prepare(`SELECT uf, COUNT(*) AS n FROM processos WHERE status NOT IN ${ENC} GROUP BY uf ORDER BY n DESC`),
+    db.prepare(`SELECT z.id, z.processo_id, z.tipo, z.descricao, z.vencimento, z.concluido_em, p.numero_cnj, p.comarca, p.tribunal,
+                  (SELECT nome FROM partes WHERE processo_id = p.id AND polo = 'autor' ORDER BY ordem, id LIMIT 1) AS autor,
+                  (SELECT nome FROM partes WHERE processo_id = p.id AND polo = 'reu' ORDER BY ordem, id LIMIT 1) AS reu
+                  FROM prazos z JOIN processos p ON p.id = z.processo_id
+                 WHERE z.concluido_em IS NULL ORDER BY z.vencimento, z.id LIMIT 5`),
+    db.prepare(`SELECT SUM(vencimento < ?1) AS vencidos, SUM(vencimento >= ?1 AND vencimento <= ?2) AS proximos
+                  FROM prazos WHERE concluido_em IS NULL`).bind(hoje, somarDiasSrv(hoje, 7)),
+    db.prepare('SELECT COALESCE(SUM(bruto_centavos), 0) AS bruto FROM recebimentos WHERE substr(data, 1, 7) = ?').bind(hoje.slice(0, 7)),
+    db.prepare(`SELECT p.id, p.numero_cnj, p.comarca, p.tribunal, p.status,
+                  (SELECT COUNT(*) FROM fases f WHERE f.processo_id = p.id AND f.situacao = 'feita') AS feitas,
+                  (SELECT COUNT(*) FROM fases f WHERE f.processo_id = p.id AND f.situacao = 'nao_se_aplica') AS nao_aplica
+                  FROM processos p WHERE p.status NOT IN ${ENC} ORDER BY p.atualizado_em DESC LIMIT 6`),
+    db.prepare(`SELECT id, numero_cnj FROM processos WHERE origem = 'analise' AND conferido_em IS NULL ORDER BY criado_em DESC`),
+    db.prepare(`SELECT id, erro, criado_em FROM importacoes WHERE situacao = 'erro' AND origem = 'claude' AND criado_em > ? ORDER BY id DESC LIMIT 5`)
+      .bind(iso(new Date(Date.now() - 7 * DIA))),
+  ]);
+  const st = porStatus.results as any[];
+  const total = st.reduce((a, x) => a + x.n, 0);
+  const ativos = st.filter((x) => !['concluido', 'encerrado_sem_laudo'].includes(x.status)).reduce((a, x) => a + x.n, 0);
+  const pendentes = await pendentesPorProcesso(db);
+  const ct = contagem.results[0] as any;
+  return c.json({
+    hoje, total_processos: total, ativos,
+    prazos_proximos: ct?.proximos ?? 0, prazos_vencidos: ct?.vencidos ?? 0,
+    honorarios_pendentes: pendentes.reduce((a, p) => a + p.pendente, 0),
+    receita_mes: (mes.results[0] as any)?.bruto ?? 0,
+    por_status: st, por_uf: porUf.results, proximos_prazos: prazos.results,
+    andamento: (andamento.results as any[]).map((p) => {
+      const aplicaveis = FASES.length - p.nao_aplica;
+      return { ...p, progresso: { feitas: p.feitas, aplicaveis, pct: aplicaveis ? Math.round((p.feitas / aplicaveis) * 100) : 0 } };
+    }),
+    para_conferir: conferir.results, importacoes_com_erro: importErros.results,
+  });
+});
+
+// ---------- Etapa 8: cadastro automático a partir da análise ----------
+// Formato (JSON) gravado em `importacoes.dados` — o mesmo que a Larissa pode colar em Processos > Importar:
+// { "versao": 1,
+//   "processo": { "numero_cnj", "uf"?, "tribunal"?, "comarca"?, "vara"?, "tipo_pericia"? (nome), "juiz"?,
+//                 "data_nomeacao"?, "status"? (padrão aguardando_aceite), "partes": [{polo, nome}], "advogados": [...] },
+//   "prazos": [{ "tipo", "descricao"?, "forma", "data_inicio"?, "dias"?, "data_certa"? }],
+//   "observacao"?: texto que vira a primeira anotação do processo }
+// Dado que não está nos autos fica de fora (nunca é inventado). Tudo é conferido antes de gravar; com erro, nada é gravado.
+
+async function importarUma(env: Env, imp: any) {
+  const c = { env } as unknown as C; // as regras de conferência usam só o banco
+  const db = env.DB;
+  let d: any;
+  try { d = JSON.parse(imp.dados); } catch { throw new Erro(400, 'Os dados não estão no formato JSON.'); }
+  if (!d || typeof d !== 'object' || d.versao !== 1 || !d.processo || typeof d.processo !== 'object') {
+    throw new Erro(400, 'Formato não reconhecido (esperado versao 1 com "processo").');
+  }
+  const pr = { ...d.processo };
+  const cnj = analisarCNJ(pr.numero_cnj);
+  if (cnj.valido) {
+    if (!pr.uf && cnj.uf) pr.uf = cnj.uf;
+    if (!pr.tribunal && cnj.tribunal) pr.tribunal = cnj.tribunal;
+  }
+  if (!pr.status) pr.status = 'aguardando_aceite';
+  // tipo de perícia pelo nome: usa o existente (sem diferenciar maiúsculas) ou cria
+  let tipoNovo: string | null = null;
+  if (pr.tipo_pericia) {
+    const nome = texto(pr.tipo_pericia, 'Tipo de perícia', LIMITE.curto);
+    const t = nome ? await db.prepare('SELECT id FROM tipos_pericia WHERE nome = ?').bind(nome).first() : null;
+    if (t) pr.tipo_pericia_id = t.id; else tipoNovo = nome;
+  }
+  delete pr.tipo_pericia;
+  const p = await validarProcesso(c, pr);
+  await cnjEmUso(c, p.numero_cnj);
+  if (!Array.isArray(d.prazos ?? [])) throw new Erro(400, 'prazos: dados inválidos.');
+  const prazos = (d.prazos ?? []).slice(0, 10).map((z: any) => validarPrazo(z));
+  const observacao = texto(d.observacao, 'Observação', LIMITE.longo);
+  // tudo conferido: grava
+  if (tipoNovo) {
+    const t = await db.prepare('INSERT INTO tipos_pericia (nome) VALUES (?) ON CONFLICT (nome) DO UPDATE SET nome = nome RETURNING id').bind(tipoNovo).first();
+    p.tipo_pericia_id = t.id;
+  }
+  const ID = '(SELECT id FROM processos WHERE numero_cnj = ?)';
+  await db.batch([
+    db.prepare(`INSERT INTO processos (numero_cnj, uf, tribunal, comarca, vara, tipo_pericia_id, juiz, data_nomeacao, data_aceitacao, status, origem)
+                VALUES (?,?,?,?,?,?,?,?,?,?,'analise')`)
+      .bind(p.numero_cnj, p.uf, p.tribunal, p.comarca, p.vara, p.tipo_pericia_id, p.juiz, p.data_nomeacao, p.data_aceitacao, p.status),
+    ...gravarFilhos(c, ID, p.numero_cnj, p),
+    db.prepare(`INSERT INTO processo_historico (processo_id, acao, detalhes) VALUES (${ID}, 'importado', ?)`)
+      .bind(p.numero_cnj, JSON.stringify({ texto: `Processo cadastrado a partir da análise (${imp.origem === 'colado' ? 'código colado no app' : 'pelo Claude'}). Conferir os dados com os autos.` })),
+    ...(observacao ? [db.prepare(`INSERT INTO anotacoes (processo_id, texto) VALUES (${ID}, ?)`).bind(p.numero_cnj, observacao)] : []),
+  ]);
+  const novo = await db.prepare('SELECT id FROM processos WHERE numero_cnj = ?').bind(p.numero_cnj).first();
+  for (const z of prazos) {
+    const r = await db.prepare(
+      `INSERT INTO prazos (processo_id, tipo, descricao, forma, data_inicio, dias, vencimento_calculado, vencimento, ajuste_motivo)
+       VALUES (?,?,?,?,?,?,?,?,?) RETURNING id`)
+      .bind(novo.id, z.tipo, z.descricao, z.forma, z.data_inicio, z.dias, z.vencimento_calculado, z.vencimento, z.ajuste_motivo).first();
+    await db.batch(eventoPrazo(c, r.id, novo.id, 'criado', `Prazo cadastrado pela análise: ${rotuloPrazo(z)}, vence em ${dataBRc(z.vencimento)}.`, null, z.vencimento));
+  }
+  return novo.id as number;
+}
+
+// Processa o que estiver pendente. Roda na rotina de 15 minutos, ao abrir o Painel ou a lista, e ao colar o código.
+async function processarImportacoes(env: Env) {
+  const db = env.DB;
+  const { results } = await db.prepare(`SELECT * FROM importacoes WHERE situacao = 'pendente' ORDER BY id LIMIT 10`).all();
+  const feitas: any[] = [];
+  for (const imp of results as any[]) {
+    // marca antes: duas rodadas ao mesmo tempo não importam o mesmo item duas vezes
+    const pega = await db.prepare(`UPDATE importacoes SET situacao = 'erro', erro = 'Em processamento' WHERE id = ? AND situacao = 'pendente'`).bind(imp.id).run();
+    if (!pega.meta.changes) continue;
+    try {
+      const pid = await importarUma(env, imp);
+      await db.prepare(`UPDATE importacoes SET situacao = 'importado', processo_id = ?, erro = NULL, processado_em = ? WHERE id = ?`)
+        .bind(pid, agora(), imp.id).run();
+      feitas.push({ id: imp.id, situacao: 'importado', processo_id: pid });
+    } catch (e: any) {
+      const msg = e instanceof Erro ? e.message : 'Erro inesperado ao importar.';
+      if (!(e instanceof Erro)) console.error(e);
+      await db.prepare(`UPDATE importacoes SET situacao = 'erro', erro = ?, processado_em = ? WHERE id = ?`).bind(msg, agora(), imp.id).run();
+      feitas.push({ id: imp.id, situacao: 'erro', erro: msg });
+    }
+  }
+  return feitas;
+}
+
+app.get('/api/importacoes', async (c) => {
+  await processarImportacoes(c.env);
+  const { results } = await c.env.DB.prepare(
+    `SELECT i.id, i.origem, i.situacao, i.processo_id, i.erro, i.criado_em, i.processado_em, p.numero_cnj
+       FROM importacoes i LEFT JOIN processos p ON p.id = i.processo_id ORDER BY i.id DESC LIMIT 20`).all();
+  return c.json({ importacoes: results });
+});
+// Plano B: a Larissa cola o código gerado pelo Claude.
+app.post('/api/importacoes', async (c) => {
+  const d = await corpo(c);
+  const dados = typeof d.codigo === 'string' ? d.codigo.trim() : '';
+  if (!dados) throw new Erro(400, 'Cole o código de importação.');
+  if (dados.length > 50000) throw new Erro(400, 'Código grande demais.');
+  const r = await c.env.DB.prepare(`INSERT INTO importacoes (origem, dados) VALUES ('colado', ?) RETURNING id`).bind(dados).first();
+  const feitas = await processarImportacoes(c.env);
+  const esta = feitas.find((f) => f.id === r.id);
+  if (esta?.situacao === 'erro') {
+    // ela já vê o erro na hora, na própria tela; o registro só serviria de entulho na lista
+    await c.env.DB.prepare(`DELETE FROM importacoes WHERE id = ?`).bind(r.id).run();
+    throw new Erro(400, `Não foi importado: ${esta.erro}`);
+  }
+  return c.json(esta ?? { id: r.id, situacao: 'pendente' }, 201);
+});
+app.post('/api/importacoes/:iid/descartar', async (c) => {
+  const iid = idNum(c.req.param('iid'));
+  await c.env.DB.prepare(`DELETE FROM importacoes WHERE id = ? AND situacao = 'erro'`).bind(iid).run();
+  return c.json({ ok: true });
+});
+
+// ---------- Etapa 9: cópia de segurança ----------
+// Tudo o que a Larissa lançou. Ficam de fora: senha, sessões, links de acesso, aparelhos dos avisos e chaves do app.
+const TABELAS_COPIA: [string, string][] = [
+  ['usuarios', 'SELECT id, nome, email, criado_em, ultimo_acesso_em FROM usuarios'],
+  ['tipos_pericia', 'SELECT * FROM tipos_pericia'],
+  ['processos', 'SELECT * FROM processos'],
+  ['partes', 'SELECT * FROM partes'],
+  ['advogados', 'SELECT * FROM advogados'],
+  ['anotacoes', 'SELECT * FROM anotacoes'],
+  ['processo_historico', 'SELECT * FROM processo_historico'],
+  ['prazos', 'SELECT * FROM prazos'],
+  ['prazo_eventos', 'SELECT * FROM prazo_eventos'],
+  ['fases', 'SELECT * FROM fases'],
+  ['honorarios_valores', 'SELECT * FROM honorarios_valores'],
+  ['parcelas', 'SELECT * FROM parcelas'],
+  ['recebimentos', 'SELECT * FROM recebimentos'],
+  ['baixas', 'SELECT * FROM baixas'],
+  ['importacoes', 'SELECT * FROM importacoes'],
+  ['auditoria', 'SELECT * FROM auditoria'],
+];
+app.get('/api/copia', async (c) => {
+  const res = await c.env.DB.batch(TABELAS_COPIA.map(([, sql]) => c.env.DB.prepare(sql)));
+  const copia: Record<string, unknown> = { app: 'Perícias · Larissa Mendes', gerada_em: agora(), versao: 1 };
+  TABELAS_COPIA.forEach(([nome], i) => { copia[nome] = res[i].results; });
+  await auditar(c, 'copia_baixada', c.get('u').id);
+  return new Response(JSON.stringify(copia, null, 1), {
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Disposition': `attachment; filename="pericias-copia-${hojeBRc()}.json"`,
+      'Cache-Control': 'no-store',
+    },
   });
 });
 
@@ -1268,5 +1472,8 @@ app.get('/cal/:arquivo', async (c) => {
 
 export default {
   fetch: app.fetch,
-  scheduled: (_e: unknown, env: Env, ctx: { waitUntil: (p: Promise<unknown>) => void }) => { ctx.waitUntil(avisarPrazos(env)); },
+  // a cada 15 minutos: primeiro os cadastros vindos da análise, depois os avisos (assim os prazos novos já avisam)
+  scheduled: (_e: unknown, env: Env, ctx: { waitUntil: (p: Promise<unknown>) => void }) => {
+    ctx.waitUntil(processarImportacoes(env).catch((e) => console.error(e)).then(() => avisarPrazos(env)));
+  },
 };

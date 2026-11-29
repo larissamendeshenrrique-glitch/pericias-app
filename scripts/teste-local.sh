@@ -235,6 +235,53 @@ confere "2025 sem receita" 0 "$(c -H "$A" "$B/api/financeiro?ano=2025" | campo "
 confere "histórico registra o financeiro" 1 "$(c -H "$A" $B/api/processos/$PG | python3 -c "import sys,json; print(int(sum(h['acao']=='financeiro' for h in json.load(sys.stdin)['historico'])>=8))")"
 confere "excluir o processo apaga o financeiro" 0 "$(c -o /dev/null -X DELETE -H "$A" -H "$J" -d '{"confirmacao":"07212772220248070001"}' $B/api/processos/$PG; sql "SELECT (SELECT COUNT(*) FROM recebimentos)+(SELECT COUNT(*) FROM parcelas)+(SELECT COUNT(*) FROM honorarios_valores)+(SELECT COUNT(*) FROM baixas) AS n" | grep -o '"n": [0-9]*' | grep -o '[0-9]*$')"
 
+echo "Painel (Etapa 7)"
+confere "painel exige login" 401 "$(cod $B/api/painel)"
+PN=$(c -H "$A" $B/api/painel)
+confere "painel responde com os cartões" 1 "$(echo "$PN" | python3 -c "import sys,json; d=json.load(sys.stdin); print(int(all(k in d for k in ['ativos','prazos_proximos','prazos_vencidos','honorarios_pendentes','receita_mes','por_status','por_uf','proximos_prazos','andamento','para_conferir'])))")"
+confere "painel conta os processos ativos" "$(sql "SELECT COUNT(*) AS n FROM processos WHERE status NOT IN ('concluido','encerrado_sem_laudo')" | grep -o '"n": [0-9]*' | grep -o '[0-9]*$')" "$(echo "$PN" | campo "['ativos']")"
+confere "prazos dos próximos 7 dias batem com o banco" "$(sql "SELECT COUNT(*) AS n FROM prazos WHERE concluido_em IS NULL AND vencimento >= '$(TZ=America/Sao_Paulo date +%F)' AND vencimento <= '$(TZ=America/Sao_Paulo date -d '+7 day' +%F)'" | grep -o '"n": [0-9]*' | grep -o '[0-9]*$')" "$(echo "$PN" | campo "['prazos_proximos']")"
+
+echo "Cadastro automático (Etapa 8)"
+IMP='{"versao":1,"processo":{"numero_cnj":"5552538-38.2024.8.09.0100","comarca":"Luziânia","vara":"2ª Vara Cível","tipo_pericia":"Liquidação/cumprimento de sentença","juiz":"Juiz Fictício","data_nomeacao":"2026-10-20","partes":[{"polo":"autor","nome":"Autora Fictícia"},{"polo":"reu","nome":"Banco Fictício S.A."}],"advogados":[{"nome":"Dr. Advogado Fictício","oab":"GO 1234","polo":"reu"}]},"prazos":[{"tipo":"proposta_honorarios","forma":"uteis","data_inicio":"2026-10-28","dias":5}],"observacao":"Análise inicial: 10 itens entregues."}'
+sql "INSERT INTO importacoes (origem, dados) VALUES ('claude', '$(echo "$IMP" | sed "s/'/''/g")')" >/dev/null
+c -o /dev/null -H "$A" $B/api/painel
+confere "importação gravada pelo Claude vira processo" importado "$(sql "SELECT situacao FROM importacoes ORDER BY id DESC LIMIT 1" | grep -o '"situacao": "[a-z]*"' | cut -d'"' -f4)"
+PI=$(sql "SELECT processo_id FROM importacoes ORDER BY id DESC LIMIT 1" | grep -o '"processo_id": [0-9]*' | grep -o '[0-9]*$')
+DI=$(c -H "$A" $B/api/processos/$PI)
+confere "estado e tribunal saem do número (GO / TJGO)" "GO TJGO" "$(echo "$DI" | python3 -c "import sys,json; p=json.load(sys.stdin)['processo']; print(p['uf'], p['tribunal'])")"
+confere "chega marcado para conferir" "analise None" "$(echo "$DI" | python3 -c "import sys,json; p=json.load(sys.stdin)['processo']; print(p['origem'], p['conferido_em'])")"
+confere "status padrão: aguardando aceite" aguardando_aceite "$(echo "$DI" | campo "['processo']['status']")"
+confere "tipo de perícia ligado pelo nome" "Liquidação/cumprimento de sentença" "$(echo "$DI" | campo "['processo']['tipo_pericia']")"
+confere "partes e advogado vieram" "2 1" "$(echo "$DI" | python3 -c "import sys,json; p=json.load(sys.stdin)['processo']; print(len(p['partes']), len(p['advogados']))")"
+confere "observação virou anotação" "Análise inicial: 10 itens entregues." "$(echo "$DI" | campo "['anotacoes'][0]['texto']")"
+confere "prazo calculado pelas regras do app (5 dias úteis desde 28/10/2026 = 05/11/2026)" 2026-11-05 "$(c -H "$A" $B/api/processos/$PI/prazos | campo "['prazos'][0]['vencimento']")"
+confere "aparece no painel para conferir" 1 "$(c -H "$A" $B/api/painel | python3 -c "import sys,json; print(sum(1 for x in json.load(sys.stdin)['para_conferir'] if x['id']==$PI))")"
+confere "colar o mesmo número de novo é recusado" 400 "$(cod -X POST -H "$A" -H "$J" -d "{\"codigo\":$(echo "$IMP" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')}" $B/api/importacoes)"
+RUIM='{"versao":1,"processo":{"numero_cnj":"0711778-19.2026.8.07.0009","partes":[]},"prazos":[{"tipo":"aceite","forma":"uteis","data_inicio":"2026-11-02","dias":999}]}'
+confere "prazo inválido: nada é gravado" 400 "$(cod -X POST -H "$A" -H "$J" -d "{\"codigo\":$(echo "$RUIM" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')}" $B/api/importacoes)"
+confere "nem o processo do código com erro" 0 "$(sql "SELECT COUNT(*) AS n FROM processos WHERE numero_cnj = '07117781920268070009'" | grep -o '"n": [0-9]*' | grep -o '[0-9]*$')"
+confere "código que não é JSON é recusado" 400 "$(cod -X POST -H "$A" -H "$J" -d '{"codigo":"isto não é json"}' $B/api/importacoes)"
+BOM='{"versao":1,"processo":{"numero_cnj":"0711778-19.2026.8.07.0009","status":"em_andamento","partes":[{"polo":"autor","nome":"Condomínio Fictício"}]},"prazos":[]}'
+confere "código colado correto é importado" importado "$(c -X POST -H "$A" -H "$J" -d "{\"codigo\":$(echo "$BOM" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')}" $B/api/importacoes | campo "['situacao']")"
+confere "erro de código colado não fica guardado (ela já viu na tela)" 0 "$(c -H "$A" $B/api/importacoes | python3 -c "import sys,json; print(sum(i['situacao']=='erro' for i in json.load(sys.stdin)['importacoes']))")"
+sql "INSERT INTO importacoes (origem, dados) VALUES ('claude', '$(echo "$RUIM" | sed "s/'/''/g")')" >/dev/null
+PE=$(c -H "$A" $B/api/painel)
+confere "cadastro do Claude com erro aparece no painel" 1 "$(echo "$PE" | python3 -c "import sys,json; print(len(json.load(sys.stdin)['importacoes_com_erro']))")"
+confere "e na lista de importações, com o motivo" 1 "$(c -H "$A" $B/api/importacoes | python3 -c "import sys,json; print(sum(1 for i in json.load(sys.stdin)['importacoes'] if i['situacao']=='erro' and len(i['erro'] or '')>10))")"
+IE=$(sql "SELECT id FROM importacoes WHERE situacao='erro'" | grep -o '"id": [0-9]*' | grep -o '[0-9]*$' | head -1)
+c -o /dev/null -X POST -H "$A" $B/api/importacoes/$IE/descartar
+confere "descartar tira o aviso do painel" 0 "$(c -H "$A" $B/api/painel | python3 -c "import sys,json; print(len(json.load(sys.stdin)['importacoes_com_erro']))")"
+confere "painel mostra no máximo 5 prazos" 1 "$(echo "$PE" | python3 -c "import sys,json; print(int(len(json.load(sys.stdin)['proximos_prazos'])<=5))")"
+confere "conferir tira o selo" 1 "$(c -o /dev/null -X POST -H "$A" $B/api/processos/$PI/conferido; c -H "$A" $B/api/processos/$PI | python3 -c "import sys,json; print(int(json.load(sys.stdin)['processo']['conferido_em'] is not None))")"
+
+echo "Cópia de segurança (Etapa 9)"
+CP=$(c -H "$A" $B/api/copia)
+confere "cópia traz os processos" 1 "$(echo "$CP" | python3 -c "import sys,json; print(int(len(json.load(sys.stdin)['processos'])>=2))")"
+confere "cópia não leva senha nem sessões" 0 "$(echo "$CP" | grep -c 'senha_hash\|pbkdf2\|"sessoes"\|avisos_vapid\|calendario_token')"
+confere "cópia vem como arquivo para baixar" 1 "$(c -D - -o /dev/null -H "$A" $B/api/copia | grep -ci 'content-disposition: attachment; filename="pericias-copia-')"
+confere "cópia exige login" 401 "$(cod $B/api/copia)"
+
 echo "Renovação automática do login"
 sql "UPDATE sessoes SET ultimo_uso_em = '2026-01-01T00:00:00Z', expira_em = strftime('%Y-%m-%dT%H:%M:%SZ','now','+5 days')" >/dev/null
 c -o /dev/null -H "$A" $B/api/avisos/agora
@@ -251,6 +298,8 @@ confere "depois de sair a sessão não vale mais" None "$(c -H "$A" $B/api/auth/
 confere "rota protegida volta a exigir login" 401 "$(cod -H "$A" $B/api/processos)"
 
 echo "Proteções das telas"
+confere "telas novas (painel e importar) são servidas" "200 200" "$(cod $B/painel.js) $(cod $B/importar.js)"
+confere "telas novas entram no modo sem internet" 2 "$(c $B/sw.js | grep -o "'/painel.js'\|'/importar.js'" | wc -l | tr -d ' ')"
 H=$(c -D - -o /dev/null $B/)
 confere "página tem política de segurança (CSP)" 1 "$(echo "$H" | grep -ci "content-security-policy: default-src 'self'")"
 confere "página não pode ser embutida em outro site" 1 "$(echo "$H" | grep -ci 'x-frame-options: DENY')"

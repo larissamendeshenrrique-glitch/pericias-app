@@ -261,7 +261,7 @@ const GRUPOS = [
   ['depois', 'Mais adiante', (n) => n > 7],
 ];
 
-function ItemPrazo({ z }) {
+export function ItemPrazo({ z }) {
   return html`<a class="item-prazo" href=${`#/processos/${z.processo_id}/prazos`}>
     <div class="prazo-topo"><strong>${rotuloPrazo(z)}</strong><${SeloPrazo} z=${z} /></div>
     <div class="prazo-venc">${z.concluido_em ? `Venceu ${dataBRSemana(z.vencimento)}` : `Vence ${dataBRSemana(z.vencimento)}`}</div>

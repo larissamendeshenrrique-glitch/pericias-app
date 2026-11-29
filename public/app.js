@@ -1,11 +1,13 @@
 // Perícias — telas do aplicativo
 // Etapa 1: entrar, criar a senha pelo link de primeiro acesso, estrutura das telas e instalação no aparelho.
-// Etapa 2: processos (as telas ficam em processos.js). Etapa 3: prazos (prazos.js). Etapa 4: avisos (avisos.js).
+// Telas: processos.js (Etapa 2), prazos.js (3), avisos.js (4), fases.js (5), financeiro.js (6), painel.js (7), importar.js (8).
 import { html, render, useState, useEffect } from './vendor/preact-htm.js';
 import { api } from './api.js';
 import { ListaProcessos, FormProcesso, DetalheProcesso, TiposPericia } from './processos.js';
 import { PaginaPrazos } from './prazos.js';
 import { PaginaFinanceiro } from './financeiro.js';
+import { PaginaPainel } from './painel.js';
+import { PaginaImportar } from './importar.js';
 import { CartaoAvisos, CartaoCalendario, sincronizarAvisos } from './avisos.js';
 
 // ---------- utilidades ----------
@@ -162,30 +164,45 @@ function PrimeiroAcesso({ token, entrou }) {
   </main>`;
 }
 
-// ---------- telas que chegam nas próximas etapas ----------
-
-function EmBreve({ titulo, etapa, itens }) {
-  return html`<div>
-    <h1>${titulo}</h1>
-    <div class="cartao">
-      <span class="etiqueta">Etapa ${etapa}</span>
-      <p>Esta parte do aplicativo chega na Etapa ${etapa}. Ela vai trazer:</p>
-      <ul class="lista-simples">${itens.map((t) => html`<li>${t}</li>`)}</ul>
-    </div>
-  </div>`;
-}
-
 const PAGINAS = {
-  '/': () => html`<${EmBreve} titulo="Painel" etapa="7" itens=${[
-    'Processos ativos, prazos dos próximos 7 dias, honorários pendentes e receita do mês',
-    'Distribuição dos processos por status e por estado',
-    'Próximos prazos com selo de cor: Vencido, Hoje, Amanhã, N dias',
-  ]} />`,
   '/prazos': () => html`<${PaginaPrazos} />`,
   '/financeiro': () => html`<${PaginaFinanceiro} />`,
 };
 
 // ---------- ajustes ----------
+// Cópia de segurança (Etapa 9). No computador, o link baixa direto. No iPhone, o arquivo é preparado antes e
+// o segundo toque abre a folha de compartilhar (Salvar em Arquivos, Drive…) — o iPhone só deixa abrir essa folha logo após um toque.
+function CartaoCopia() {
+  const [m, setM] = useState({});
+  const preparar = async () => {
+    setM({ ocupado: true });
+    try {
+      const r = await fetch('/api/copia', { credentials: 'same-origin' });
+      if (r.status === 401) { dispatchEvent(new Event('sessao-encerrada')); return; }
+      if (!r.ok) throw new Error();
+      const nome = (r.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/)?.[1] || 'pericias-copia.json';
+      const arquivo = new File([await r.blob()], nome, { type: 'application/json' });
+      const compartilha = !!navigator.canShare?.({ files: [arquivo] });
+      setM({ arquivo, compartilha, link: compartilha ? null : URL.createObjectURL(arquivo) });
+    } catch { setM({ erro: 'Não foi possível preparar a cópia. Confira a internet e tente de novo.' }); }
+  };
+  const salvar = async () => {
+    try { await navigator.share({ files: [m.arquivo], title: m.arquivo.name }); setM({ ...m, feito: true }); }
+    catch (e) { if (e?.name !== 'AbortError') setM({ ...m, erro: 'O iPhone não abriu a opção de salvar. Toque de novo.' }); }
+  };
+  return html`<div class="cartao">
+    <h2>Cópia de segurança</h2>
+    <p class="discreto">Um arquivo com tudo o que você lançou: processos, prazos, fases, financeiro e históricos.
+      Senha e acessos não vão no arquivo. Guarde num lugar seguro, por exemplo no seu Drive.</p>
+    <p class="discreto">Além disso, o Cloudflare guarda o banco dos últimos 7 dias e permite voltar a qualquer ponto desse período.</p>
+    ${m.erro && html`<div class="erro" role="alert">${m.erro}</div>`}
+    ${!IOS ? html`<a class="botao secundario" href="/api/copia" download>Baixar cópia completa</a>`
+      : !m.arquivo ? html`<button class="botao secundario" onClick=${preparar} disabled=${m.ocupado}>${m.ocupado ? 'Preparando…' : 'Preparar cópia completa'}</button>`
+      : m.compartilha ? html`<button class="botao" onClick=${salvar}>Salvar cópia (Arquivos ou Drive)</button>
+          ${m.feito && html`<p class="ok-texto mt">Pronto.</p>`}`
+      : html`<a class="botao" href=${m.link} download=${m.arquivo.name}>Salvar cópia</a>`}
+  </div>`;
+}
 
 function Instalar() {
   const [instalado, setInstalado] = useState(INSTALADO());
@@ -248,6 +265,7 @@ function Ajustes({ usuario, saiu }) {
     <${CartaoAvisos} />
     <${CartaoCalendario} />
     <${TiposPericia} />
+    <${CartaoCopia} />
     <div class="cartao">
       <h2>Sair</h2>
       <p class="discreto">Encerra o acesso só neste aparelho. Os outros continuam conectados.</p>
@@ -266,10 +284,12 @@ function Estrutura({ rota, usuario, saiu }) {
   else if (base === '/processos') {
     const id = /^\d+$/.test(pedacos[2] || '') ? Number(pedacos[2]) : null;
     if (pedacos[2] === 'novo') pagina = html`<${FormProcesso} />`;
+    else if (pedacos[2] === 'importar') pagina = html`<${PaginaImportar} />`;
     else if (id && pedacos[3] === 'editar') pagina = html`<${FormProcesso} key=${'e' + id} id=${id} />`;
     else if (id) pagina = html`<${DetalheProcesso} key=${id} id=${id} aba=${pedacos[3]} />`;
     else pagina = html`<${ListaProcessos} />`;
-  } else pagina = (PAGINAS[base] || PAGINAS['/'])();
+  } else if (PAGINAS[base]) pagina = PAGINAS[base]();
+  else pagina = html`<${PaginaPainel} usuario=${usuario} />`;
   return html`<div class="app">
     <header class="topo">
       <img src="/icone.svg" alt="" />

@@ -75,6 +75,34 @@ Não há armazenamento de arquivos: o app não recebe arquivos.
 - Sem despesas e reembolsos (decisão de 29/11/2026: o trabalho é todo online).
 - Página Financeiro: receita pelo regime de caixa (data do recebimento), por mês, estado e tribunal; pendentes por processo.
 
+## Painel (Etapa 7)
+
+- Tela inicial (`public/painel.js`, `GET /api/painel`): processos ativos, prazos dos próximos 7 dias (com vencidos),
+  honorários pendentes, receita recebida no mês (bruta, regime de caixa), os 5 próximos prazos, distribuição por status,
+  processos ativos por estado e o andamento das fases dos 6 processos mexidos por último.
+- Faixas no topo: avisos desligados neste aparelho; processos vindos da análise ainda não conferidos; cadastros feitos
+  pelo Claude que não entraram (últimos 7 dias).
+
+## Cadastro automático pela análise (Etapa 8)
+
+- Regra (decisão da Larissa): o Claude SEMPRE pergunta antes de subir um processo analisado.
+- Com o "sim", o Claude grava o processo como JSON na tabela `importacoes` (origem `claude`) pelo conector do Cloudflare.
+  O app processa o que estiver pendente a cada 15 minutos e ao abrir o Painel, a lista de processos ou a tela Importar.
+- Plano B: o Claude entrega o mesmo JSON como código; a Larissa cola em Processos > Importar da análise (origem `colado`).
+- Formato `versao: 1`, descrito em `src/index.ts` (antes de `importarUma`). Passa pelas mesmas conferências do cadastro
+  manual (número CNJ com dígito verificador, estado tirado do número, prazos contados pelas regras do app). Com qualquer
+  erro, nada é gravado. Número já cadastrado é recusado.
+- O processo entra com `origem = 'analise'` e o selo "Veio da análise — conferir" até ela tocar em Conferido.
+- Erro de código colado aparece na hora e não fica guardado; erro de cadastro do Claude fica na lista (e no Painel) até
+  ser descartado.
+
+## Cópia de segurança (Etapa 9)
+
+- Ajustes > Cópia de segurança (`GET /api/copia`): um arquivo JSON com todas as tabelas de dados. Ficam de fora senha,
+  sessões, links de acesso, aparelhos dos avisos e configurações (chaves do app).
+- No iPhone o arquivo é preparado e um segundo toque abre a folha de compartilhar (Arquivos, Drive…).
+- O D1 também guarda o histórico dos últimos 7 dias (Time Travel), para voltar o banco a um ponto desse período.
+
 ## Acesso
 
 - Uma única usuária. O banco recusa uma segunda conta (gatilho `usuario_unico`) e não existe tela de cadastro.

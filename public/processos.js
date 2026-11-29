@@ -71,6 +71,7 @@ export function ListaProcessos() {
     ${dados && total === 0 && html`<div class="cartao vazio">
       <p><strong>Nenhum processo cadastrado ainda.</strong></p>
       <p class="discreto">Comece pelo botão "Novo processo". Os processos aparecem aqui separados por estado.</p>
+      <a class="link" href="#/processos/importar">Importar da análise ›</a>
     </div>`}
     ${dados && total > 0 && html`
       <div class="filtros">
@@ -82,7 +83,10 @@ export function ListaProcessos() {
           ${STATUS.map(([v, n]) => html`<option value=${v}>${n}</option>`)}
         </select>
       </div>
-      <p class="discreto contagem">${mostrados === total ? `${total} processo(s)` : `${mostrados} de ${total} processo(s)`}</p>
+      <div class="linha-contagem">
+        <p class="discreto contagem">${mostrados === total ? `${total} processo(s)` : `${mostrados} de ${total} processo(s)`}</p>
+        <a class="link" href="#/processos/importar">Importar da análise ›</a>
+      </div>
       ${grupos.length === 0 && html`<div class="cartao"><p class="discreto">Nenhum processo encontrado com esse filtro.</p></div>`}
       ${grupos.map(([uf, lista]) => html`<section class="grupo-uf">
         <h2>${NOME_UF[uf]} <span class="discreto">· ${uf} · ${lista.length}</span></h2>
@@ -459,7 +463,7 @@ function Historico({ id, anotacoes, historico, recarregar }) {
             <button class="link-perigo pequeno" onClick=${() => apagarNota(i)}>Apagar anotação</button>`
           : i.acao === 'criado' ? html`<div>Processo cadastrado.</div>`
           : i.acao === 'conferido' ? html`<div>Dados conferidos com os autos.</div>`
-          : (i.acao === 'prazo' || i.acao === 'fase' || i.acao === 'financeiro') ? html`<div>${i.detalhes?.texto}</div>`
+          : i.detalhes?.texto ? html`<div>${i.detalhes.texto}</div>`
           : i.acao === 'anotacao_excluida' ? html`<div>Anotação apagada: <em>“${i.detalhes?.texto}”</em></div>`
           : html`<ul class="mudancas">${(i.detalhes || []).map((m) => html`<li><strong>${m.campo}:</strong> ${m.de} → ${m.para}</li>`)}</ul>`}
       </li>`)}

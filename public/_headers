@@ -27,3 +27,7 @@
   Cache-Control: no-cache
 /financeiro.js
   Cache-Control: no-cache
+/painel.js
+  Cache-Control: no-cache
+/importar.js
+  Cache-Control: no-cache

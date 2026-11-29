@@ -32,6 +32,13 @@ async function estadoAvisos(chave) {
 const inscrever = (sub) => api('/api/avisos/inscricoes', { method: 'POST', body: { ...sub.toJSON(), aparelho: nomeAparelho() } });
 const comPrazo = (p, ms) => Promise.race([p, new Promise((_, f) => { setTimeout(() => f(new DOMException('Tempo esgotado', 'TimeoutError')), ms); })]);
 
+// Para o Painel: true/false se os avisos estão ligados neste aparelho; null quando não há como saber ou ligar aqui.
+export async function avisosLigadosAqui() {
+  const e = await estadoAvisos(null);
+  if (e.motivo === 'sem_suporte' || e.motivo === 'instalar') return null;
+  return !!e.ligado;
+}
+
 // Ao abrir o app: garante que o servidor conhece a inscrição deste aparelho.
 export async function sincronizarAvisos() {
   try {
