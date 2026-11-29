@@ -21,3 +21,5 @@
   Cache-Control: no-cache
 /prazos.js
   Cache-Control: no-cache
+/avisos.js
+  Cache-Control: no-cache

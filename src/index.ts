@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 // @ts-ignore: arquivo JavaScript compartilhado com as telas
 import { analisarCNJ, NOME_UF, NOME_STATUS, NOME_POLO, soDigitos, formatarCNJ, NOME_TIPO_PRAZO, NOME_FORMA,
-  calcularVencimento, somarDiasUteis, dataValida, dataBR as dataBRc } from '../public/comum.js';
+  calcularVencimento, somarDiasUteis, dataValida, dataBR as dataBRc, hojeBR as hojeBRc } from '../public/comum.js';
 
 type Env = { DB: any };
 type Usuario = { id: number; nome: string; email: string };
@@ -561,6 +561,7 @@ app.delete('/api/prazos/:id', async (c) => {
   const z = await carregarPrazo(c, pid);
   await c.env.DB.batch([
     c.env.DB.prepare('DELETE FROM prazo_eventos WHERE prazo_id = ?').bind(pid),
+    c.env.DB.prepare('DELETE FROM avisos_enviados WHERE prazo_id = ?').bind(pid),
     c.env.DB.prepare('DELETE FROM prazos WHERE id = ?').bind(pid),
     c.env.DB.prepare(`INSERT INTO processo_historico (processo_id, acao, detalhes) VALUES (?, 'prazo', ?)`)
       .bind(z.processo_id, JSON.stringify({ texto: `Prazo excluído: ${rotuloPrazo(z as any)}, que vencia em ${dataBRc(z.vencimento)}.` })),
@@ -641,6 +642,7 @@ app.delete('/api/processos/:id', async (c) => {
   }
   await c.env.DB.batch([
     c.env.DB.prepare('DELETE FROM prazo_eventos WHERE prazo_id IN (SELECT id FROM prazos WHERE processo_id = ?)').bind(id),
+    c.env.DB.prepare('DELETE FROM avisos_enviados WHERE prazo_id IN (SELECT id FROM prazos WHERE processo_id = ?)').bind(id),
     c.env.DB.prepare('DELETE FROM prazos WHERE processo_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM partes WHERE processo_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM advogados WHERE processo_id = ?').bind(id),
@@ -708,6 +710,244 @@ app.delete('/api/tipos-pericia/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+// ---------- Etapa 4: avisos de prazo ----------
+// O servidor manda um aviso VAZIO, assinado com a chave do app (VAPID), ao serviço de notificações do aparelho
+// (Apple, Google, Microsoft, Mozilla). O aparelho acorda, pergunta ao app o que avisar e mostra a notificação.
+// Assim nenhum dado de processo passa pelo serviço de notificações. É o mesmo método do app da Nova Forma.
+
+const MARCOS = [7, 3, 1, 0];       // dias antes do vencimento
+const HORA_AVISOS = 10;            // nunca antes das 10h de Brasília
+const b64url = (b: Uint8Array) => b64(b).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const horaBR = () => Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Sao_Paulo', hour: '2-digit', hourCycle: 'h23' }).format(new Date()));
+
+async function lerConfig(db: any, chave: string) {
+  return (await db.prepare('SELECT valor FROM configuracoes WHERE chave = ?').bind(chave).first())?.valor ?? null;
+}
+async function gravarConfig(db: any, chave: string, valor: string) {
+  await db.prepare('INSERT INTO configuracoes (chave, valor) VALUES (?, ?) ON CONFLICT (chave) DO UPDATE SET valor = excluded.valor')
+    .bind(chave, valor).run();
+}
+async function chavesAvisos(db: any) {
+  const lida = await lerConfig(db, 'avisos_vapid');
+  if (lida) return JSON.parse(lida);
+  const par: any = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const publico = b64url(new Uint8Array(await crypto.subtle.exportKey('raw', par.publicKey) as ArrayBuffer));
+  const privado = await crypto.subtle.exportKey('jwk', par.privateKey);
+  // dois pedidos ao mesmo tempo: vale a chave que foi gravada primeiro
+  await db.prepare("INSERT OR IGNORE INTO configuracoes (chave, valor) VALUES ('avisos_vapid', ?)")
+    .bind(JSON.stringify({ publico, privado })).run();
+  return JSON.parse(await lerConfig(db, 'avisos_vapid'));
+}
+async function assinarVapid(chaves: any, publicoAlvo: string, contato: string) {
+  const cabecalho = b64url(enc.encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+  const dados = b64url(enc.encode(JSON.stringify({ aud: publicoAlvo, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: contato })));
+  const { key_ops: _k, ext: _e, ...jwk } = chaves.privado;
+  const chave = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const assinatura = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, chave, enc.encode(`${cabecalho}.${dados}`));
+  return `${cabecalho}.${dados}.${b64url(new Uint8Array(assinatura))}`;
+}
+const enderecoAvisoValido = (v: unknown) => typeof v === 'string' && v.length <= 1000 &&
+  (/^https:\/\/[^\s/]+\/\S+$/.test(v) || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/\S+$/.test(v));
+
+// Manda o aviso a cada aparelho. Aparelho que o serviço diz não existir mais (404 ou 410) sai da lista.
+async function enviarAvisos(env: Env) {
+  const db = env.DB;
+  const { results: inscricoes } = await db.prepare('SELECT id, endpoint FROM avisos_inscricoes').all();
+  let enviados = 0, falhas = 0;
+  if (!inscricoes.length) return { enviados, falhas, aparelhos: 0 };
+  const chaves = await chavesAvisos(db);
+  const origem = await lerConfig(db, 'avisos_origem');
+  const contato = typeof origem === 'string' && origem.startsWith('https://') ? origem : 'mailto:larimendesh@hotmail.com';
+  const assinaturas = new Map<string, string>();
+  const ops: any[] = [];
+  for (const i of inscricoes as any[]) {
+    const alvo = new URL(i.endpoint).origin;
+    if (!assinaturas.has(alvo)) assinaturas.set(alvo, await assinarVapid(chaves, alvo, contato));
+    let status = 0;
+    try {
+      const r = await fetch(i.endpoint, {
+        method: 'POST', body: '',
+        headers: { TTL: '43200', Urgency: 'high', Authorization: `vapid t=${assinaturas.get(alvo)}, k=${chaves.publico}` },
+      });
+      status = r.status;
+    } catch { /* serviço sem resposta: conta como falha */ }
+    if (status >= 200 && status < 300) {
+      enviados++;
+      ops.push(db.prepare('UPDATE avisos_inscricoes SET falhas = 0, ultimo_aviso_em = ? WHERE id = ?').bind(agora(), i.id));
+    } else {
+      falhas++;
+      ops.push(status === 404 || status === 410
+        ? db.prepare('DELETE FROM avisos_inscricoes WHERE id = ?').bind(i.id)
+        : db.prepare('UPDATE avisos_inscricoes SET falhas = falhas + 1 WHERE id = ?').bind(i.id));
+    }
+  }
+  ops.push(db.prepare('DELETE FROM avisos_inscricoes WHERE falhas >= 30'));
+  await db.batch(ops);
+  return { enviados, falhas, aparelhos: inscricoes.length };
+}
+
+// Prazos que pedem aviso hoje: 7, 3, 1 ou 0 dias antes, ou já vencidos (todo dia, até concluir).
+async function prazosDoDia(db: any, hoje: string) {
+  const { results } = await db.prepare(
+    `SELECT z.id, z.processo_id, z.tipo, z.descricao, z.vencimento, p.numero_cnj, p.comarca, p.tribunal
+       FROM prazos z JOIN processos p ON p.id = z.processo_id
+      WHERE z.concluido_em IS NULL AND z.vencimento <= ?
+      ORDER BY z.vencimento, z.id`).bind(somarDiasSrv(hoje, 7)).all();
+  return (results as any[]).map((z) => {
+    const n = Math.round((Date.parse(z.vencimento) - Date.parse(hoje)) / 864e5);
+    const chave = n < 0 ? `${z.vencimento}:atraso:${hoje}` : MARCOS.includes(n) ? `${z.vencimento}:${n}` : null;
+    return { ...z, n, chave };
+  }).filter((z) => z.chave);
+}
+const somarDiasSrv = (s: string, n: number) => new Date(Date.parse(s) + n * 864e5).toISOString().slice(0, 10);
+function textoDoAviso(z: any) {
+  const titulo = z.n < 0 ? (z.n === -1 ? 'Prazo venceu ontem' : `Prazo vencido há ${-z.n} dias`)
+    : z.n === 0 ? 'Prazo vence HOJE' : z.n === 1 ? 'Prazo vence amanhã' : `Prazo vence em ${z.n} dias`;
+  const corpo = [rotuloPrazo(z), formatarCNJ(z.numero_cnj), z.comarca || z.tribunal].filter(Boolean).join(' · ');
+  return { titulo, texto: `${corpo}. Vencimento: ${dataBRc(z.vencimento)}.` };
+}
+
+// A cada 15 minutos (rotina agendada do Cloudflare). Marca antes de mandar: se o envio cair no meio,
+// ninguém recebe o mesmo aviso duas vezes.
+async function avisarPrazos(env: Env) {
+  if (horaBR() < HORA_AVISOS) return { pendentes: 0 };
+  const db = env.DB;
+  const hoje = hojeBRc();
+  const lista = await prazosDoDia(db, hoje);
+  if (!lista.length) return { pendentes: 0 };
+  const { results: ja } = await db.prepare(
+    'SELECT prazo_id, chave FROM avisos_enviados WHERE prazo_id IN (SELECT value FROM json_each(?))')
+    .bind(JSON.stringify(lista.map((z) => z.id))).all();
+  const feitos = new Set((ja as any[]).map((x) => `${x.prazo_id}|${x.chave}`));
+  const novos = lista.filter((z) => !feitos.has(`${z.id}|${z.chave}`));
+  if (!novos.length) return { pendentes: 0 };
+  await db.batch(novos.map((z) => db.prepare('INSERT OR IGNORE INTO avisos_enviados (prazo_id, chave) VALUES (?, ?)').bind(z.id, z.chave)));
+  return { pendentes: novos.length, ...(await enviarAvisos(env)) };
+}
+
+app.get('/api/avisos', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    'SELECT id, aparelho, criado_em, ultimo_aviso_em FROM avisos_inscricoes ORDER BY id').all();
+  return c.json({ inscricoes: results, chave: (await chavesAvisos(c.env.DB)).publico });
+});
+app.post('/api/avisos/inscricoes', async (c) => {
+  const d = await corpo(c);
+  const endpoint = d.endpoint, p256dh = d.keys?.p256dh, auth = d.keys?.auth;
+  if (!enderecoAvisoValido(endpoint) || typeof p256dh !== 'string' || typeof auth !== 'string' ||
+      !/^[A-Za-z0-9_-]{40,200}$/.test(p256dh) || !/^[A-Za-z0-9_-]{8,100}$/.test(auth)) {
+    throw new Erro(400, 'Inscrição de avisos inválida.');
+  }
+  const aparelho = typeof d.aparelho === 'string' ? d.aparelho.trim().slice(0, 80) || null : null;
+  const db = c.env.DB;
+  const antes = await db.prepare('SELECT 1 FROM avisos_inscricoes WHERE endpoint = ?').bind(endpoint).first();
+  await db.prepare(`INSERT INTO avisos_inscricoes (endpoint, p256dh, auth, aparelho) VALUES (?, ?, ?, ?)
+                    ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth,
+                      aparelho = excluded.aparelho, falhas = 0`).bind(endpoint, p256dh, auth, aparelho).run();
+  await gravarConfig(db, 'avisos_origem', new URL(c.req.url).origin);
+  if (!antes) await auditar(c, 'avisos_ligados', c.get('u').id, { aparelho });
+  return c.json({ ok: true }, 201);
+});
+app.post('/api/avisos/inscricoes/remover', async (c) => {
+  const d = await corpo(c);
+  if (d.id != null) {
+    await c.env.DB.prepare('DELETE FROM avisos_inscricoes WHERE id = ?').bind(Number(d.id)).run();
+  } else if (typeof d.endpoint === 'string') {
+    await c.env.DB.prepare('DELETE FROM avisos_inscricoes WHERE endpoint = ?').bind(d.endpoint).run();
+  } else throw new Erro(400, 'Inscrição de avisos inválida.');
+  await auditar(c, 'avisos_desligados', c.get('u').id);
+  return c.json({ ok: true });
+});
+app.post('/api/avisos/teste', async (c) => {
+  const db = c.env.DB;
+  if (!await db.prepare('SELECT 1 FROM avisos_inscricoes LIMIT 1').first()) {
+    throw new Erro(409, 'Ligue os avisos neste aparelho antes de mandar o teste.');
+  }
+  await gravarConfig(db, 'avisos_teste', agora());
+  return c.json(await enviarAvisos(c.env));
+});
+// O aparelho pergunta o que mostrar quando o aviso chega.
+app.get('/api/avisos/agora', async (c) => {
+  const db = c.env.DB;
+  const hoje = hojeBRc();
+  const avisos: any[] = horaBR() >= HORA_AVISOS
+    ? (await prazosDoDia(db, hoje)).map((z) => ({ id: `${z.id}|${z.chave}`, ...textoDoAviso(z),
+        url: `/#/processos/${z.processo_id}/prazos`, tag: `prazo-${z.id}` }))
+    : [];
+  const teste = await lerConfig(db, 'avisos_teste');
+  if (teste && Date.now() - Date.parse(teste) < 3 * 6e4) {
+    avisos.unshift({ id: `teste|${teste}`, titulo: 'Avisos ligados', tag: 'teste', url: '/#/prazos',
+      texto: 'Este aparelho vai receber os avisos de prazo: 7, 3 e 1 dia antes, no dia do vencimento e enquanto estiver vencido.' });
+  }
+  return c.json({ avisos: avisos.slice(0, 5), total: avisos.length });
+});
+
+// ---------- Calendário do iPhone (assinatura) ----------
+// Endereço privado com um código longo; mostra só tipo do prazo e número do processo. Nenhum nome de parte.
+
+app.get('/api/calendario', async (c) => {
+  const token = await lerConfig(c.env.DB, 'calendario_token');
+  return c.json({ caminho: token ? `/cal/${token}.ics` : null });
+});
+app.post('/api/calendario/novo', async (c) => {
+  const token = novoToken();
+  await gravarConfig(c.env.DB, 'calendario_token', token);
+  await auditar(c, 'calendario_endereco_novo', c.get('u').id);
+  return c.json({ caminho: `/cal/${token}.ics` });
+});
+app.post('/api/calendario/desligar', async (c) => {
+  await c.env.DB.prepare("DELETE FROM configuracoes WHERE chave = 'calendario_token'").run();
+  await auditar(c, 'calendario_desligado', c.get('u').id);
+  return c.json({ ok: true });
+});
+
 app.all('/api/*', (c) => c.json({ erro: 'Endereço não encontrado.' }, 404));
 
-export default { fetch: app.fetch };
+const escIcs = (s: string) => s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+// Linhas de no máximo 75 bytes (regra do formato de calendário).
+function dobrarIcs(linha: string) {
+  const partes: string[] = [];
+  let atual = '';
+  for (const ch of linha) {
+    if (enc.encode(atual + ch).length > (partes.length ? 74 : 75)) { partes.push(atual); atual = ch; } else atual += ch;
+  }
+  partes.push(atual);
+  return partes.join('\r\n ');
+}
+app.get('/cal/:arquivo', async (c) => {
+  const m = /^([A-Za-z0-9_-]{30,100})\.ics$/.exec(c.req.param('arquivo'));
+  const guardado = await lerConfig(c.env.DB, 'calendario_token');
+  if (!m || !guardado || m[1].length !== guardado.length) return c.text('Calendário não encontrado.', 404);
+  let dif = 0;
+  for (let i = 0; i < guardado.length; i++) dif |= guardado.charCodeAt(i) ^ m[1].charCodeAt(i);
+  if (dif) return c.text('Calendário não encontrado.', 404);
+  const { results } = await c.env.DB.prepare(
+    `SELECT z.id, z.processo_id, z.tipo, z.descricao, z.vencimento, z.atualizado_em, p.numero_cnj
+       FROM prazos z JOIN processos p ON p.id = z.processo_id WHERE z.concluido_em IS NULL ORDER BY z.vencimento`).all();
+  const origem = new URL(c.req.url).origin;
+  const carimbo = agora().replace(/[-:]/g, '');
+  const linhas = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Larissa Mendes//Pericias//PT-BR', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
+    'X-WR-CALNAME:Prazos · Perícias', 'X-WR-TIMEZONE:America/Sao_Paulo',
+    'REFRESH-INTERVAL;VALUE=DURATION:PT1H', 'X-PUBLISHED-TTL:PT1H',
+  ];
+  for (const z of results as any[]) {
+    const dia = z.vencimento.replace(/-/g, '');
+    const fim = somarDiasSrv(z.vencimento, 1).replace(/-/g, '');
+    linhas.push('BEGIN:VEVENT', `UID:prazo-${z.id}@pericias-app`, `DTSTAMP:${carimbo}`,
+      `DTSTART;VALUE=DATE:${dia}`, `DTEND;VALUE=DATE:${fim}`,
+      `SUMMARY:${escIcs(`Prazo: ${rotuloPrazo(z)} — ${formatarCNJ(z.numero_cnj)}`)}`,
+      `DESCRIPTION:${escIcs(`Vence em ${dataBRc(z.vencimento)}. Abra o app para ver o processo.`)}`,
+      `URL:${origem}/#/processos/${z.processo_id}/prazos`, 'TRANSP:TRANSPARENT',
+      'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${escIcs(`Prazo vence hoje: ${rotuloPrazo(z)}`)}`, 'TRIGGER:PT10H', 'END:VALARM',
+      'END:VEVENT');
+  }
+  linhas.push('END:VCALENDAR');
+  return new Response(linhas.map(dobrarIcs).join('\r\n') + '\r\n', {
+    headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
+  });
+});
+
+export default {
+  fetch: app.fetch,
+  scheduled: (_e: unknown, env: Env, ctx: { waitUntil: (p: Promise<unknown>) => void }) => { ctx.waitUntil(avisarPrazos(env)); },
+};

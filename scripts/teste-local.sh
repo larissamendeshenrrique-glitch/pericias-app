@@ -121,6 +121,57 @@ confere "excluir prazo" 200 "$(cod -X DELETE -H "$A" $B/api/prazos/$ZID)"
 confere "prazo excluído some" 404 "$(cod -X POST -H "$A" $B/api/prazos/$ZID/concluir)"
 confere "excluir o processo apaga os prazos dele" 0 "$(c -X DELETE -H "$A" -H "$J" -d '{"confirmacao":"5182378-03.2025.8.09.0011"}' $B/api/processos/$PID >/dev/null; c -H "$A" $B/api/prazos | campo "['prazos'].__len__()")"
 
+echo "Avisos e calendário (Etapa 4)"
+HOJE=$(TZ=America/Sao_Paulo date +%F)
+d() { TZ=America/Sao_Paulo date -d "$HOJE $1 day" +%F; }
+PA=$(c -X POST -H "$A" -H "$J" -d '{"numero_cnj":"0719289-69.2025.8.07.0020","uf":"DF","status":"em_andamento","comarca":"Águas Claras"}' $B/api/processos | campo "['id']")
+for n in 7 3 1 0 -2 5 2; do c -o /dev/null -X POST -H "$A" -H "$J" -d "{\"tipo\":\"outro\",\"descricao\":\"Teste $n\",\"forma\":\"data_certa\",\"data_certa\":\"$(d $n)\"}" $B/api/processos/$PA/prazos; done
+confere "avisos exigem login" 401 "$(cod $B/api/avisos)"
+CH=$(c -H "$A" $B/api/avisos | campo "['chave']")
+confere "chave pública do app tem 65 bytes" 87 "${#CH}"
+confere "inscrição inválida é recusada" 400 "$(cod -X POST -H "$A" -H "$J" -d '{"endpoint":"ftp://x","keys":{"p256dh":"a","auth":"b"}}' $B/api/avisos/inscricoes)"
+K='"keys":{"p256dh":"BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM","auth":"tBHItJI5svbpez7KI4CCXg"}'
+confere "aparelho 1 inscrito" 201 "$(cod -X POST -H "$A" -H "$J" -d "{\"endpoint\":\"http://127.0.0.1:8799/push/iphone\",$K,\"aparelho\":\"iPhone\"}" $B/api/avisos/inscricoes)"
+confere "aparelho 2 inscrito" 201 "$(cod -X POST -H "$A" -H "$J" -d "{\"endpoint\":\"http://127.0.0.1:8799/push/computador\",$K,\"aparelho\":\"Computador\"}" $B/api/avisos/inscricoes)"
+confere "aparelho que sumiu inscrito" 201 "$(cod -X POST -H "$A" -H "$J" -d "{\"endpoint\":\"http://127.0.0.1:8799/push/sumiu\",$K,\"aparelho\":\"Velho\"}" $B/api/avisos/inscricoes)"
+: > /tmp/receptor.jsonl
+c -o /dev/null "$B/cdn-cgi/handler/scheduled?cron=*/15+*+*+*+*"; sleep 2
+confere "rotina mandou um aviso a cada aparelho (3)" 3 "$(wc -l < /tmp/receptor.jsonl | tr -d ' ')"
+confere "aparelho que o serviço diz não existir (410) sai da lista" 2 "$(c -H "$A" $B/api/avisos | campo "['inscricoes'].__len__()")"
+confere "avisos marcados: 7, 3, 1, 0 dias e o vencido (5); 5 e 2 dias não avisam" 5 "$(sql "SELECT COUNT(*) AS n FROM avisos_enviados" | grep -o '"n": [0-9]*' | grep -o '[0-9]*$')"
+confere "assinatura VAPID válida e aviso vazio" 3 "$(python3 /tmp/confere_vapid.py)"
+: > /tmp/receptor.jsonl
+c -o /dev/null "$B/cdn-cgi/handler/scheduled?cron=*/15+*+*+*+*"; sleep 2
+confere "rodar de novo não repete nenhum aviso" 0 "$(wc -l < /tmp/receptor.jsonl | tr -d ' ')"
+AG=$(c -H "$A" $B/api/avisos/agora)
+confere "o aparelho recebe os 5 avisos do dia" 5 "$(echo "$AG" | campo "['total']")"
+confere "aviso do vencido diz há quantos dias" "Prazo vencido há 2 dias" "$(echo "$AG" | campo "['avisos'][0]['titulo']")"
+confere "aviso de hoje" "Prazo vence HOJE" "$(echo "$AG" | campo "['avisos'][1]['titulo']")"
+confere "aviso abre a aba de prazos do processo" "/#/processos/$PA/prazos" "$(echo "$AG" | campo "['avisos'][1]['url']")"
+confere "aviso sem nome de parte, com número do processo" 1 "$(echo "$AG" | campo "['avisos'][1]['texto']" | grep -c '0719289-69.2025.8.07.0020')"
+ZH=$(c -H "$A" $B/api/processos/$PA/prazos | python3 -c "import sys,json; print([z['id'] for z in json.load(sys.stdin)['prazos'] if z['descricao']=='Teste 0'][0])")
+c -o /dev/null -X POST -H "$A" $B/api/prazos/$ZH/concluir
+confere "prazo concluído para de avisar" 4 "$(c -H "$A" $B/api/avisos/agora | campo "['total']")"
+Z5=$(c -H "$A" $B/api/processos/$PA/prazos | python3 -c "import sys,json; print([z['id'] for z in json.load(sys.stdin)['prazos'] if z['descricao']=='Teste 5'][0])")
+c -o /dev/null -X POST -H "$A" -H "$J" -d "{\"modo\":\"data\",\"nova_data\":\"$(d 7)\",\"motivo\":\"teste\"}" $B/api/prazos/$Z5/prorrogar
+: > /tmp/receptor.jsonl; c -o /dev/null "$B/cdn-cgi/handler/scheduled?cron=*/15+*+*+*+*"; sleep 2
+confere "prazo prorrogado para daqui a 7 dias ganha o aviso novo" 2 "$(wc -l < /tmp/receptor.jsonl | tr -d ' ')"
+confere "aviso de teste" 200 "$(cod -X POST -H "$A" $B/api/avisos/teste)"
+confere "teste aparece no topo" "Avisos ligados" "$(c -H "$A" $B/api/avisos/agora | campo "['avisos'][0]['titulo']")"
+confere "calendário começa desligado" None "$(c -H "$A" $B/api/calendario | campo "['caminho']")"
+CAM=$(c -X POST -H "$A" $B/api/calendario/novo | campo "['caminho']")
+ICS=$(c "$B$CAM")
+confere "calendário abre sem login, pelo código" 1 "$(echo "$ICS" | grep -c 'BEGIN:VCALENDAR')"
+confere "calendário tem os prazos abertos (6)" 6 "$(echo "$ICS" | grep -c 'BEGIN:VEVENT')"
+confere "calendário não mostra nomes de partes" 0 "$(echo "$ICS" | grep -ci 'Águas Claras\|autor\|réu')"
+confere "código errado não abre o calendário" 404 "$(cod "$B/cal/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.ics")"
+CAM2=$(c -X POST -H "$A" $B/api/calendario/novo | campo "['caminho']")
+confere "endereço novo derruba o antigo" 404 "$(cod "$B$CAM")"
+confere "desligar o calendário" 200 "$(cod -X POST -H "$A" $B/api/calendario/desligar)"
+confere "desligado não abre mais" 404 "$(cod "$B$CAM2")"
+confere "remover aparelho" 200 "$(cod -X POST -H "$A" -H "$J" -d '{"endpoint":"http://127.0.0.1:8799/push/computador"}' $B/api/avisos/inscricoes/remover)"
+confere "sobra 1 aparelho" 1 "$(c -H "$A" $B/api/avisos | campo "['inscricoes'].__len__()")"
+
 echo "Sair"
 confere "sair responde ok" 200 "$(cod -X POST -H "$A" $B/api/auth/sair)"
 confere "depois de sair a sessão não vale mais" None "$(c -H "$A" $B/api/auth/eu | campo "['usuario']")"

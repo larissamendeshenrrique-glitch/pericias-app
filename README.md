@@ -40,6 +40,20 @@ Não há armazenamento de arquivos: o app não recebe arquivos.
 - Editar um prazo ajustado ou prorrogado mantém a data em vigor (vem preenchida no ajuste à mão).
 - Cada mudança vai para `prazo_eventos` (histórico do prazo) e para `processo_historico` (histórico do processo).
 
+## Avisos (Etapa 4)
+
+- Rotina agendada a cada 15 minutos (`triggers.crons` no `wrangler.jsonc`). Nada sai antes das 10h de Brasília.
+- Avisa 7, 3, 1 e 0 dias antes do vencimento e, para prazo vencido e não concluído, uma vez por dia.
+  Prazo cadastrado em cima da hora não recebe os avisos de dias que já passaram.
+- `avisos_enviados` guarda cada aviso (chave = vencimento + marco, ou vencimento + atraso + dia): nada se repete;
+  prorrogar cria marcos novos; concluir para os avisos.
+- O aviso vai VAZIO, assinado com a chave do app (VAPID, gerada e guardada em `configuracoes`). O aparelho pergunta a
+  `/api/avisos/agora` o que mostrar: nenhum dado de processo passa pelo serviço de notificações (mesmo método da Nova Forma).
+  Sem sessão aberta no aparelho, aparece um aviso geral ("Há prazos para conferir hoje").
+- Calendário do iPhone: `/cal/<código>.ics`, sem login, só com tipo do prazo e número do processo, alerta às 10h do dia.
+  O código pode ser trocado (o antigo para de funcionar) ou desligado em Ajustes.
+- Teste local da rotina: `wrangler dev --local --test-scheduled` e `curl http://127.0.0.1:8787/cdn-cgi/handler/scheduled`.
+
 ## Acesso
 
 - Uma única usuária. O banco recusa uma segunda conta (gatilho `usuario_unico`) e não existe tela de cadastro.

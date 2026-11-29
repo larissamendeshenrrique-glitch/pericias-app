@@ -1,10 +1,11 @@
 // Perícias — telas do aplicativo
 // Etapa 1: entrar, criar a senha pelo link de primeiro acesso, estrutura das telas e instalação no aparelho.
-// Etapa 2: processos (as telas ficam em processos.js). Etapa 3: prazos (prazos.js).
+// Etapa 2: processos (as telas ficam em processos.js). Etapa 3: prazos (prazos.js). Etapa 4: avisos (avisos.js).
 import { html, render, useState, useEffect } from './vendor/preact-htm.js';
 import { api } from './api.js';
 import { ListaProcessos, FormProcesso, DetalheProcesso, TiposPericia } from './processos.js';
 import { PaginaPrazos } from './prazos.js';
+import { CartaoAvisos, CartaoCalendario, sincronizarAvisos } from './avisos.js';
 
 // ---------- utilidades ----------
 
@@ -29,6 +30,11 @@ addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); pedidoInsta
 
 if ('serviceWorker' in navigator) {
   addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => {}); });
+  // toque num aviso com o app já aberto: vai direto para o processo
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    const url = e.data?.abrir;
+    if (typeof url === 'string' && url.startsWith('/#/')) location.hash = url.slice(2);
+  });
 }
 
 // ---------- ícones do menu ----------
@@ -214,7 +220,7 @@ function Instalar() {
         <li>Confira o nome <strong>Perícias</strong> e toque em <strong>Adicionar</strong>.</li>
         <li>Abra o app pelo novo ícone <strong>LM</strong> e entre com seu e-mail e senha uma vez.</li>
       </ol>
-      <p class="discreto">O atalho é necessário para os avisos de prazo chegarem no iPhone (Etapa 4).</p></div>`;
+      <p class="discreto">O atalho é necessário para os avisos de prazo chegarem no iPhone.</p></div>`;
   }
   return html`<div class="cartao"><h2>Atalho no computador</h2>
     ${podeInstalar ? html`<p>Seu navegador permite instalar o app com um clique.</p>
@@ -241,8 +247,10 @@ function Ajustes({ usuario, saiu }) {
       <div class="linha-info"><span>Nome</span><span>${usuario.nome}</span></div>
       <div class="linha-info"><span>E-mail</span><span>${usuario.email}</span></div>
     </div>
-    <${TiposPericia} />
     <${Instalar} />
+    <${CartaoAvisos} />
+    <${CartaoCalendario} />
+    <${TiposPericia} />
     <div class="cartao">
       <h2>Sair</h2>
       <p class="discreto">Encerra o acesso só neste aparelho. Os outros continuam conectados.</p>
@@ -278,6 +286,7 @@ function Estrutura({ rota, usuario, saiu }) {
   </div>`;
 }
 
+let sincronizado = false;
 function App() {
   const rota = useRota();
   const [usuario, setUsuario] = useState(undefined); // undefined: ainda conferindo
@@ -309,6 +318,7 @@ function App() {
     </div></main>`;
   }
   if (!usuario) return html`<${Entrar} entrou=${conferir} />`;
+  if (!sincronizado) { sincronizado = true; sincronizarAvisos(); }
   return html`<${Estrutura} rota=${rota} usuario=${usuario} saiu=${() => { setUsuario(null); location.hash = '/'; }} />`;
 }
 
