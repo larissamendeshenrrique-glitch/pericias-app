@@ -85,3 +85,128 @@ export const TIPOS_SUGERIDOS = [
   'Superendividamento',
   'Apuração de haveres/dissolução societária',
 ];
+
+// ---------- Etapa 3: prazos ----------
+
+export const TIPOS_PRAZO = [
+  ['aceite', 'Aceite'],
+  ['proposta_honorarios', 'Proposta de honorários'],
+  ['entrega_laudo', 'Entrega do laudo'],
+  ['esclarecimentos', 'Esclarecimentos'],
+  ['outro', 'Outro'],
+];
+export const NOME_TIPO_PRAZO = Object.fromEntries(TIPOS_PRAZO);
+export const FORMAS_CONTAGEM = [
+  ['uteis', 'Dias úteis'],
+  ['corridos', 'Dias corridos'],
+  ['data_certa', 'Data certa'],
+];
+export const NOME_FORMA = Object.fromEntries(FORMAS_CONTAGEM);
+
+// Datas sempre no formato AAAA-MM-DD; a conta é feita em UTC para não haver erro de fuso.
+const paraData = (s) => { const [a, m, d] = s.split('-').map(Number); return new Date(Date.UTC(a, m - 1, d)); };
+const deData = (dt) => dt.toISOString().slice(0, 10);
+export const dataValida = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && deData(paraData(s)) === s;
+export const somarDias = (s, n) => { const d = paraData(s); d.setUTCDate(d.getUTCDate() + n); return deData(d); };
+export const diasEntre = (de, ate) => Math.round((paraData(ate) - paraData(de)) / 864e5);
+export const DIAS_SEMANA = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+export const diaSemana = (s) => DIAS_SEMANA[paraData(s).getUTCDay()];
+export const dataBR = (s) => (s ? s.slice(0, 10).split('-').reverse().join('/') : '—');
+export const dataBRSemana = (s) => (s ? `${diaSemana(s)}, ${dataBR(s)}` : '—');
+// "Hoje" sempre pelo horário de Brasília, em qualquer aparelho ou servidor.
+export const hojeBR = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+
+// Feriados nacionais fixos em lei federal (conferidos em 29/11/2026):
+// Lei 662/1949 com a redação da Lei 10.607/2002; Lei 6.802/1980 (12/10); Lei 14.759/2023 (20/11, a partir de 2024).
+// Carnaval, Semana Santa, Corpus Christi, feriados locais e portarias de suspensão NÃO entram: ficam no ajuste à mão.
+export const FERIADOS_NACIONAIS = [
+  ['01-01', 'Confraternização Universal'],
+  ['04-21', 'Tiradentes'],
+  ['05-01', 'Dia do Trabalho'],
+  ['09-07', 'Independência do Brasil'],
+  ['10-12', 'Nossa Senhora Aparecida'],
+  ['11-02', 'Finados'],
+  ['11-15', 'Proclamação da República'],
+  ['11-20', 'Dia Nacional de Zumbi e da Consciência Negra', 2024],
+  ['12-25', 'Natal'],
+];
+export const MOTIVO_RECESSO = 'suspensão de 20/12 a 20/01 (art. 220 do CPC)';
+
+// Por que um dia não conta num prazo em dias úteis (ou null se conta).
+export function motivoNaoConta(s) {
+  const md = s.slice(5);
+  if (md >= '12-20' || md <= '01-20') return MOTIVO_RECESSO;
+  const w = paraData(s).getUTCDay();
+  if (w === 6) return 'sábado';
+  if (w === 0) return 'domingo';
+  const f = FERIADOS_NACIONAIS.find(([d, , desde]) => d === md && (!desde || Number(s.slice(0, 4)) >= desde));
+  return f ? `feriado nacional: ${f[1]}` : null;
+}
+
+// Soma N dias úteis depois de uma data (o dia de partida não conta; arts. 219 e 224 do CPC).
+export function somarDiasUteis(partida, n) {
+  let d = partida, contados = 0, primeiro = null;
+  const pulados = [];
+  while (contados < n) {
+    d = somarDias(d, 1);
+    const m = motivoNaoConta(d);
+    if (m) { pulados.push([d, m]); continue; }
+    if (!primeiro) primeiro = d;
+    contados++;
+  }
+  return { vencimento: d, primeiro, pulados };
+}
+
+// Calcula o vencimento e explica a conta. Nunca empurra a data para depois do que a lei garante:
+// quando há dúvida, só avisa.
+export function calcularVencimento({ forma, data_inicio, dias, data_certa }) {
+  if (!NOME_FORMA[forma]) return { erro: 'Escolha como o prazo é contado.' };
+  if (forma === 'data_certa') {
+    if (!dataValida(data_certa)) return { erro: 'Informe a data do vencimento.' };
+    const m = motivoNaoConta(data_certa);
+    return { vencimento: data_certa, alertas: m && m !== MOTIVO_RECESSO ? [`A data cai em dia não útil (${m}).`] : [] };
+  }
+  if (!dataValida(data_inicio)) return { erro: 'Informe a data da intimação.' };
+  const n = Number(dias);
+  if (!Number.isInteger(n) || n < 1 || n > 365) return { erro: 'Informe a quantidade de dias (de 1 a 365).' };
+  const alertas = [];
+  const mi = motivoNaoConta(data_inicio);
+  if (mi && mi !== MOTIVO_RECESSO) {
+    alertas.push(`A intimação está num dia não útil (${mi}). Se foi a ciência de uma intimação eletrônica, ela vale no primeiro dia útil seguinte (Lei 11.419/2006, art. 5º, § 2º); nesse caso, informe essa data.`);
+  }
+  if (forma === 'uteis') {
+    const r = somarDiasUteis(data_inicio, n);
+    return { vencimento: r.vencimento, primeiro: r.primeiro, pulados: r.pulados, alertas };
+  }
+  const vencimento = somarDias(data_inicio, n);
+  const m = motivoNaoConta(vencimento);
+  if (m && m !== MOTIVO_RECESSO) alertas.push(`O vencimento cai em dia não útil (${m}). Confira se ele passa para o primeiro dia útil seguinte; o app não mudou a data.`);
+  let cruza = false;
+  for (let d = somarDias(data_inicio, 1); d <= vencimento && !cruza; d = somarDias(d, 1)) cruza = motivoNaoConta(d) === MOTIVO_RECESSO;
+  if (cruza) alertas.push('O período passa pela suspensão de 20/12 a 20/01 (art. 220 do CPC). Confira se o prazo fica suspenso; o app não descontou esses dias.');
+  return { vencimento, primeiro: somarDias(data_inicio, 1), pulados: [], alertas };
+}
+
+// Resumo legível dos dias que não contaram (para mostrar a memória da contagem).
+export function resumoPulados(pulados) {
+  const fds = pulados.filter(([, m]) => m === 'sábado' || m === 'domingo').length;
+  const recesso = pulados.filter(([, m]) => m === MOTIVO_RECESSO).map(([d]) => d);
+  const feriados = pulados.filter(([, m]) => m.startsWith('feriado')).map(([d, m]) => `${dataBR(d)} (${m.replace('feriado nacional: ', '')})`);
+  const partes = [];
+  if (fds) partes.push(`${fds} dia(s) de fim de semana`);
+  if (feriados.length) partes.push(`feriado(s) nacional(is): ${feriados.join(', ')}`);
+  if (recesso.length) partes.push(`${recesso.length} dia(s) da suspensão de 20/12 a 20/01 (art. 220 do CPC), de ${dataBR(recesso[0])} a ${dataBR(recesso[recesso.length - 1])}`);
+  return partes;
+}
+
+// Situação do prazo em relação a hoje (para o selo colorido).
+export function situacaoPrazo(vencimento, concluido, hoje = hojeBR()) {
+  if (concluido) return { classe: 'concluido', texto: 'Concluído' };
+  const n = diasEntre(hoje, vencimento);
+  if (n < 0) return { classe: 'vencido', texto: n === -1 ? 'Venceu ontem' : `Vencido há ${-n} dias`, n };
+  if (n === 0) return { classe: 'hoje', texto: 'Vence hoje', n };
+  if (n === 1) return { classe: 'amanha', texto: 'Amanhã', n };
+  if (n <= 3) return { classe: 'ate3', texto: `${n} dias`, n };
+  if (n <= 7) return { classe: 'ate7', texto: `${n} dias`, n };
+  return { classe: 'longe', texto: `${n} dias`, n };
+}

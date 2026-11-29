@@ -25,6 +25,21 @@ Não há armazenamento de arquivos: o app não recebe arquivos.
 - Tipos de perícia: lista editável em Ajustes; tipo em uso não pode ser apagado (só renomeado).
 - `origem = 'analise'` e `conferido_em` já existem para o cadastro automático da Etapa 8 (selo "Conferir").
 
+## Prazos (Etapa 3)
+
+- Contagem em `public/comum.js` (a mesma no servidor e nas telas): dias úteis a partir do dia útil seguinte à intimação,
+  incluindo o dia do vencimento (arts. 219 e 224 do CPC); dias corridos; ou data certa.
+- O app pula sozinho: sábados, domingos, feriados nacionais fixos em lei (Lei 662/1949 com a redação da Lei 10.607/2002;
+  Lei 6.802/1980; Lei 14.759/2023, a partir de 2024) e a suspensão de 20/12 a 20/01 (art. 220 do CPC).
+  Carnaval, Semana Santa, Corpus Christi, feriados locais e portarias ficam no ajuste à mão (com motivo obrigatório).
+  Regra decidida com a Larissa: o app nunca calcula uma data depois da real; na dúvida, só avisa.
+- Dias corridos: o app não muda a data nem desconta o recesso; avisa quando o vencimento cai em dia não útil ou o período
+  passa por 20/12–20/01.
+- Ciência em dia não útil: o app avisa (Lei 11.419/2006, art. 5º, § 2º) e não muda a data sozinho.
+- Prorrogação por nova data ou por dias úteis a mais (contados do vencimento atual), sempre com motivo.
+- Editar um prazo ajustado ou prorrogado mantém a data em vigor (vem preenchida no ajuste à mão).
+- Cada mudança vai para `prazo_eventos` (histórico do prazo) e para `processo_historico` (histórico do processo).
+
 ## Acesso
 
 - Uma única usuária. O banco recusa uma segunda conta (gatilho `usuario_unico`) e não existe tela de cadastro.

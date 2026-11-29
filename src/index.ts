@@ -3,7 +3,8 @@
 import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 // @ts-ignore: arquivo JavaScript compartilhado com as telas
-import { analisarCNJ, NOME_UF, NOME_STATUS, NOME_POLO, soDigitos, formatarCNJ } from '../public/comum.js';
+import { analisarCNJ, NOME_UF, NOME_STATUS, NOME_POLO, soDigitos, formatarCNJ, NOME_TIPO_PRAZO, NOME_FORMA,
+  calcularVencimento, somarDiasUteis, dataValida, dataBR as dataBRc } from '../public/comum.js';
 
 type Env = { DB: any };
 type Usuario = { id: number; nome: string; email: string };
@@ -402,6 +403,171 @@ async function cnjEmUso(c: C, digitos: string, excetoId = 0) {
   if (r) throw Object.assign(new Erro(409, `O processo ${formatarCNJ(digitos)} já está cadastrado.`), { existente: r.id });
 }
 
+// ---------- Etapa 3: prazos ----------
+
+const rotuloPrazo = (p: { tipo: string; descricao?: string | null }) =>
+  p.tipo === 'outro' ? (p.descricao || 'Outro prazo') : `${NOME_TIPO_PRAZO[p.tipo]}${p.descricao ? ` (${p.descricao})` : ''}`;
+
+function validarPrazo(d: Record<string, any>) {
+  const tipo = String(d.tipo ?? '');
+  if (!NOME_TIPO_PRAZO[tipo]) throw new Erro(400, 'Escolha o tipo do prazo.');
+  const descricao = texto(d.descricao, 'Descrição do prazo', LIMITE.medio, tipo === 'outro');
+  const forma = String(d.forma ?? '');
+  if (!NOME_FORMA[forma]) throw new Erro(400, 'Escolha como o prazo é contado.');
+  const data_inicio = forma === 'data_certa' ? null : dataISO(d.data_inicio, 'Data da intimação');
+  const dias = forma === 'data_certa' ? null : Number(d.dias);
+  const calc = calcularVencimento({ forma, data_inicio, dias, data_certa: d.data_certa });
+  if (calc.erro) throw new Erro(400, calc.erro);
+  let vencimento = calc.vencimento as string;
+  let ajuste_motivo: string | null = null;
+  if (d.ajuste && d.ajuste.data) {
+    const nova = dataISO(d.ajuste.data, 'Data ajustada à mão')!;
+    ajuste_motivo = texto(d.ajuste.motivo, 'Motivo do ajuste (ex.: feriado local, recesso, portaria)', LIMITE.medio, true);
+    if (data_inicio && nova <= data_inicio) throw new Erro(400, 'A data ajustada precisa ser depois da data da intimação.');
+    if (nova !== vencimento) vencimento = nova; else ajuste_motivo = null;
+  }
+  return { tipo, descricao, forma, data_inicio, dias, vencimento_calculado: calc.vencimento as string, vencimento, ajuste_motivo };
+}
+type PrazoIn = ReturnType<typeof validarPrazo>;
+
+async function carregarPrazo(c: C, id: number) {
+  const p = await c.env.DB.prepare('SELECT * FROM prazos WHERE id = ?').bind(id).first();
+  if (!p) throw new Erro(404, 'Prazo não encontrado.');
+  return p;
+}
+// Cada mudança de prazo vai para o histórico do prazo e para o histórico do processo.
+function eventoPrazo(c: C, prazoId: unknown, processoId: unknown, acao: string, textoHist: string,
+  de: string | null = null, para: string | null = null, motivo: string | null = null, prazoIdSql = '?') {
+  return [
+    c.env.DB.prepare(`INSERT INTO prazo_eventos (prazo_id, acao, de, para, motivo) VALUES (${prazoIdSql}, ?, ?, ?, ?)`)
+      .bind(prazoId, acao, de, para, motivo),
+    c.env.DB.prepare(`INSERT INTO processo_historico (processo_id, acao, detalhes) VALUES (?, 'prazo', ?)`)
+      .bind(processoId, JSON.stringify({ texto: textoHist })),
+  ];
+}
+
+app.get('/api/prazos', async (c) => {
+  const situacao = c.req.query('situacao') === 'concluidos' ? 'concluidos' : 'abertos';
+  const r = await c.env.DB.prepare(
+    `SELECT z.id, z.processo_id, z.tipo, z.descricao, z.forma, z.data_inicio, z.dias, z.vencimento, z.vencimento_calculado,
+            z.concluido_em, p.numero_cnj, p.uf, p.tribunal, p.comarca, p.vara,
+            (SELECT nome FROM partes WHERE processo_id = p.id AND polo = 'autor' ORDER BY ordem, id LIMIT 1) AS autor,
+            (SELECT nome FROM partes WHERE processo_id = p.id AND polo = 'reu' ORDER BY ordem, id LIMIT 1) AS reu
+       FROM prazos z JOIN processos p ON p.id = z.processo_id
+      WHERE ${situacao === 'abertos' ? 'z.concluido_em IS NULL' : 'z.concluido_em IS NOT NULL'}
+      ORDER BY ${situacao === 'abertos' ? 'z.vencimento, z.id' : 'z.concluido_em DESC'}
+      LIMIT 500`).all();
+  return c.json({ prazos: r.results });
+});
+
+app.get('/api/processos/:id/prazos', async (c) => {
+  const id = idNum(c.req.param('id'));
+  const proc = await c.env.DB.prepare('SELECT id, data_nomeacao FROM processos WHERE id = ?').bind(id).first();
+  if (!proc) throw new Erro(404, 'Processo não encontrado.');
+  const [prazos, eventos] = await c.env.DB.batch([
+    c.env.DB.prepare('SELECT * FROM prazos WHERE processo_id = ? ORDER BY concluido_em IS NOT NULL, vencimento, id').bind(id),
+    c.env.DB.prepare(`SELECT e.* FROM prazo_eventos e JOIN prazos z ON z.id = e.prazo_id WHERE z.processo_id = ?
+      ORDER BY e.criado_em DESC, e.id DESC`).bind(id),
+  ]);
+  return c.json({ data_nomeacao: proc.data_nomeacao, prazos: prazos.results, eventos: eventos.results });
+});
+
+app.post('/api/processos/:id/prazos', async (c) => {
+  const id = idNum(c.req.param('id'));
+  if (!await c.env.DB.prepare('SELECT 1 FROM processos WHERE id = ?').bind(id).first()) throw new Erro(404, 'Processo não encontrado.');
+  const z = validarPrazo(await corpo(c));
+  const novo = await c.env.DB.prepare(
+    `INSERT INTO prazos (processo_id, tipo, descricao, forma, data_inicio, dias, vencimento_calculado, vencimento, ajuste_motivo)
+     VALUES (?,?,?,?,?,?,?,?,?) RETURNING id`)
+    .bind(id, z.tipo, z.descricao, z.forma, z.data_inicio, z.dias, z.vencimento_calculado, z.vencimento, z.ajuste_motivo).first();
+  const extra = z.ajuste_motivo ? ` (contagem dava ${dataBRc(z.vencimento_calculado)}; ajustado à mão: ${z.ajuste_motivo})` : '';
+  await c.env.DB.batch([
+    ...eventoPrazo(c, novo.id, id, 'criado', `Prazo cadastrado: ${rotuloPrazo(z)}, vence em ${dataBRc(z.vencimento)}${extra}.`,
+      null, z.vencimento, z.ajuste_motivo),
+    c.env.DB.prepare('UPDATE processos SET atualizado_em = ? WHERE id = ?').bind(agora(), id),
+  ]);
+  return c.json({ id: novo.id, vencimento: z.vencimento }, 201);
+});
+
+app.put('/api/prazos/:id', async (c) => {
+  const pid = idNum(c.req.param('id'));
+  const antes = await carregarPrazo(c, pid);
+  const z = validarPrazo(await corpo(c));
+  const mudou = ['tipo', 'descricao', 'forma', 'data_inicio', 'dias', 'vencimento', 'ajuste_motivo']
+    .some((k) => (antes as any)[k] !== (z as any)[k]);
+  if (!mudou) return c.json({ id: pid, mudancas: 0 });
+  const motivo = z.ajuste_motivo && z.ajuste_motivo !== antes.ajuste_motivo ? z.ajuste_motivo : null;
+  const textoHist = antes.vencimento !== z.vencimento
+    ? `Prazo alterado: ${rotuloPrazo(z)}, vencimento ${dataBRc(antes.vencimento)} → ${dataBRc(z.vencimento)}${motivo ? ` (${motivo})` : ''}.`
+    : `Prazo alterado: ${rotuloPrazo(z)} (vencimento mantido em ${dataBRc(z.vencimento)}).`;
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE prazos SET tipo=?, descricao=?, forma=?, data_inicio=?, dias=?, vencimento_calculado=?, vencimento=?,
+        ajuste_motivo=?, atualizado_em=? WHERE id=?`)
+      .bind(z.tipo, z.descricao, z.forma, z.data_inicio, z.dias, z.vencimento_calculado, z.vencimento, z.ajuste_motivo, agora(), pid),
+    ...eventoPrazo(c, pid, antes.processo_id, 'alterado', textoHist, antes.vencimento, z.vencimento, motivo),
+  ]);
+  return c.json({ id: pid, mudancas: 1 });
+});
+
+app.post('/api/prazos/:id/concluir', async (c) => {
+  const pid = idNum(c.req.param('id'));
+  const z = await carregarPrazo(c, pid);
+  if (z.concluido_em) return c.json({ ok: true });
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE prazos SET concluido_em = ?, atualizado_em = ? WHERE id = ?').bind(agora(), agora(), pid),
+    ...eventoPrazo(c, pid, z.processo_id, 'concluido', `Prazo concluído: ${rotuloPrazo(z as any)} (vencimento ${dataBRc(z.vencimento)}).`),
+  ]);
+  return c.json({ ok: true });
+});
+
+app.post('/api/prazos/:id/reabrir', async (c) => {
+  const pid = idNum(c.req.param('id'));
+  const z = await carregarPrazo(c, pid);
+  if (!z.concluido_em) return c.json({ ok: true });
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE prazos SET concluido_em = NULL, atualizado_em = ? WHERE id = ?').bind(agora(), pid),
+    ...eventoPrazo(c, pid, z.processo_id, 'reaberto', `Prazo reaberto: ${rotuloPrazo(z as any)} (vencimento ${dataBRc(z.vencimento)}).`),
+  ]);
+  return c.json({ ok: true });
+});
+
+app.post('/api/prazos/:id/prorrogar', async (c) => {
+  const pid = idNum(c.req.param('id'));
+  const z = await carregarPrazo(c, pid);
+  const d = await corpo(c);
+  const motivo = texto(d.motivo, 'Motivo da prorrogação', LIMITE.medio, true)!;
+  let nova: string;
+  if (d.modo === 'dias') {
+    const n = Number(d.dias);
+    if (!Number.isInteger(n) || n < 1 || n > 365) throw new Erro(400, 'Informe quantos dias úteis a mais (de 1 a 365).');
+    nova = somarDiasUteis(z.vencimento, n).vencimento;
+  } else {
+    nova = dataISO(d.nova_data, 'Nova data')!;
+    if (!dataValida(nova)) throw new Erro(400, 'Nova data inválida.');
+  }
+  if (nova <= z.vencimento) {
+    throw new Erro(400, `A nova data precisa ser depois do vencimento atual (${dataBRc(z.vencimento)}). Para corrigir a data, use Editar.`);
+  }
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE prazos SET vencimento = ?, atualizado_em = ? WHERE id = ?').bind(nova, agora(), pid),
+    ...eventoPrazo(c, pid, z.processo_id, 'prorrogado',
+      `Prazo prorrogado: ${rotuloPrazo(z as any)}, ${dataBRc(z.vencimento)} → ${dataBRc(nova)} (${motivo}).`, z.vencimento, nova, motivo),
+  ]);
+  return c.json({ ok: true, vencimento: nova });
+});
+
+app.delete('/api/prazos/:id', async (c) => {
+  const pid = idNum(c.req.param('id'));
+  const z = await carregarPrazo(c, pid);
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM prazo_eventos WHERE prazo_id = ?').bind(pid),
+    c.env.DB.prepare('DELETE FROM prazos WHERE id = ?').bind(pid),
+    c.env.DB.prepare(`INSERT INTO processo_historico (processo_id, acao, detalhes) VALUES (?, 'prazo', ?)`)
+      .bind(z.processo_id, JSON.stringify({ texto: `Prazo excluído: ${rotuloPrazo(z as any)}, que vencia em ${dataBRc(z.vencimento)}.` })),
+  ]);
+  return c.json({ ok: true });
+});
+
 app.post('/api/processos', async (c) => {
   const p = await validarProcesso(c, await corpo(c));
   await cnjEmUso(c, p.numero_cnj);
@@ -474,6 +640,8 @@ app.delete('/api/processos/:id', async (c) => {
     throw new Erro(400, 'O número digitado não confere com o deste processo. Nada foi apagado.');
   }
   await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM prazo_eventos WHERE prazo_id IN (SELECT id FROM prazos WHERE processo_id = ?)').bind(id),
+    c.env.DB.prepare('DELETE FROM prazos WHERE processo_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM partes WHERE processo_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM advogados WHERE processo_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM anotacoes WHERE processo_id = ?').bind(id),

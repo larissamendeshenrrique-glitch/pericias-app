@@ -262,3 +262,76 @@ a.botao { text-decoration: none; }
 .tipo-linha { display: flex; align-items: center; gap: .4rem; padding: .35rem 0; border-bottom: 1px solid var(--linha); }
 .tipo-linha .tipo-nome { flex: 1; }
 .tipo-linha input { flex: 1; min-width: 0; }
+
+/* ---------- Etapa 3: prazos ---------- */
+.sem-margem { margin: 0; }
+.rotulo { display: block; font-weight: 600; font-size: .92rem; margin: 0 0 .35rem; }
+.segmentos { display: inline-flex; background: var(--rose); border-radius: 12px; padding: 3px; gap: 2px; flex-wrap: wrap; }
+.segmentos button {
+  border: 0; background: transparent; font: inherit; font-size: .92rem; font-weight: 600; color: var(--texto-2);
+  padding: .5rem .85rem; border-radius: 9px; cursor: pointer; min-height: 40px;
+}
+.segmentos button.ativo { background: var(--cartao); color: var(--texto); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.segmentos.largos { display: flex; margin-bottom: 1rem; }
+.form-prazo .segmentos, .prorrogar .segmentos { display: flex; flex-wrap: nowrap; }
+.form-prazo .segmentos button, .prorrogar .segmentos button { flex: 1; padding: .5rem .2rem; font-size: .86rem; white-space: nowrap; }
+.segmentos.largos button { flex: 1; }
+.marcar { display: flex; gap: .55rem; align-items: flex-start; font-weight: 600; font-size: .92rem; margin: .4rem 0 .8rem; cursor: pointer; }
+.marcar input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--marca); }
+.ajuste { background: var(--fundo-2); border-radius: 10px; padding: .8rem .8rem 0; margin-bottom: .6rem; }
+
+.conta { background: var(--marca-suave); border-radius: 12px; padding: .8rem .95rem; margin: .2rem 0 1rem; }
+.conta-venc { font-size: 1.05rem; }
+.conta-memoria { margin: .4rem 0 0; padding-left: 1.1rem; font-size: .88rem; color: var(--texto-2); }
+.alerta-conta { margin: .5rem 0 0; font-size: .88rem; background: var(--amarelo-suave); color: var(--texto); border-radius: 8px; padding: .5rem .65rem; }
+
+.selo {
+  display: inline-block; white-space: nowrap; font-size: .76rem; font-weight: 700; border-radius: 999px; padding: .22rem .6rem;
+  background: var(--rose); color: var(--texto);
+}
+.s-vencido, .s-hoje, .s-amanha { background: var(--vermelho-suave); color: var(--vermelho); }
+.s-ate3 { background: var(--laranja-suave); color: var(--laranja); }
+.s-ate7 { background: var(--amarelo-suave); color: var(--amarelo); }
+.s-concluido { background: var(--verde-suave); color: var(--verde); }
+.s-vencido::before, .s-hoje::before, .s-amanha::before { content: '! '; }
+.s-concluido::before { content: '✓ '; }
+
+.prazo-topo { display: flex; justify-content: space-between; align-items: flex-start; gap: .6rem; margin-bottom: .25rem; }
+.prazo-venc { font-weight: 650; margin-bottom: .15rem; }
+.cartao.prazo.feito { opacity: .85; }
+.acoes-prazo { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .75rem; }
+.acoes-prazo .link-perigo { margin-left: auto; }
+.prorrogar { border-top: 1px solid var(--linha); margin-top: .8rem; padding-top: .8rem; }
+.hist-prazo, .concluidos { margin-top: .7rem; }
+.hist-prazo summary, .concluidos summary { cursor: pointer; font-weight: 600; color: var(--marca-forte); font-size: .92rem; padding: .3rem 0; }
+.hist-prazo ul { margin: .4rem 0 0; padding-left: 1.1rem; font-size: .9rem; }
+.hist-prazo li { margin-bottom: .3rem; }
+.concluidos > .cartao { margin-top: .6rem; }
+
+.filtros-prazo { margin-bottom: 1rem; }
+.grupo-prazo { margin-bottom: 1.3rem; }
+.grupo-prazo h2 { font-size: 1rem; margin-bottom: .55rem; }
+.g-vencido h2, .g-hoje h2, .g-amanha h2 { color: var(--vermelho); }
+.item-prazo {
+  display: block; text-decoration: none; color: inherit; background: var(--cartao); border: 1px solid var(--linha);
+  border-radius: var(--raio); padding: .8rem 1rem; margin-bottom: .55rem; box-shadow: var(--sombra);
+}
+.item-prazo:active { background: var(--marca-suave); }
+.proc-num.pequeno { font-size: .88rem; font-weight: 600; color: var(--texto-2); }
+
+.cal-cabeca { display: flex; justify-content: space-between; align-items: center; margin-bottom: .6rem; }
+.cal-grade { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.cal-sem { text-align: center; font-size: .75rem; font-weight: 700; color: var(--texto-2); padding: .2rem 0; }
+.cal-dia {
+  position: relative; aspect-ratio: 1 / 1; border: 1px solid var(--linha); background: var(--cartao); color: var(--texto);
+  border-radius: 10px; font: inherit; font-size: .92rem; cursor: pointer; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 2px; padding: 0;
+}
+.cal-dia.nao-util { background: var(--fundo-2); color: var(--texto-2); }
+.cal-dia.hoje { border: 2px solid var(--marca); font-weight: 700; }
+.cal-dia.escolhido { background: var(--marca-suave); }
+.cal-ponto { font-size: .68rem; font-weight: 800; border-radius: 999px; min-width: 1.35rem; padding: 0 .3rem; line-height: 1.25rem; }
+.cal-ponto.s-longe { background: var(--rose); }
+.cal-ponto::before { content: none !important; }
+.legenda { margin-top: .5rem; font-size: .8rem; }
+@media (min-width: 900px) { .cal-grade { max-width: 620px; } .cal-dia { aspect-ratio: auto; min-height: 64px; } }

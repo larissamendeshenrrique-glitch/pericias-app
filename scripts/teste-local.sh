@@ -89,6 +89,38 @@ confere "partes do excluído também somem" 0 "$(sql "SELECT COUNT(*) AS n FROM 
 confere "exclusão fica registrada" 1 "$(sql "SELECT COUNT(*) AS n FROM auditoria WHERE acao='processo_excluido'" | grep -o '"n": [0-9]*' | grep -o '[0-9]*$')"
 confere "id inválido responde 404" 404 "$(cod -H "$A" $B/api/processos/abc)"
 
+echo "Prazos (Etapa 3)"
+PX='{"numero_cnj":"5182378-03.2025.8.09.0011","uf":"GO","status":"em_andamento","partes":[{"polo":"autor","nome":"Autora Teste"}]}'
+PID=$(c -X POST -H "$A" -H "$J" -d "$PX" $B/api/processos | campo "['id']")
+Z1='{"tipo":"entrega_laudo","forma":"uteis","data_inicio":"2026-12-03","dias":15}'
+confere "prazos exigem login" 401 "$(cod $B/api/prazos)"
+confere "prazo sem tipo é recusado" 400 "$(cod -X POST -H "$A" -H "$J" -d '{"forma":"uteis","data_inicio":"2026-12-03","dias":15}' $B/api/processos/$PID/prazos)"
+confere "tipo Outro exige descrição" 400 "$(cod -X POST -H "$A" -H "$J" -d '{"tipo":"outro","forma":"uteis","data_inicio":"2026-12-03","dias":5}' $B/api/processos/$PID/prazos)"
+confere "dias fora de 1 a 365 é recusado" 400 "$(cod -X POST -H "$A" -H "$J" -d '{"tipo":"aceite","forma":"uteis","data_inicio":"2026-12-03","dias":0}' $B/api/processos/$PID/prazos)"
+confere "15 dias úteis desde 03/12/2026 vence 26/01/2027 (recesso)" 2027-01-26 "$(c -X POST -H "$A" -H "$J" -d "$Z1" $B/api/processos/$PID/prazos | campo "['vencimento']")"
+ZID=$(c -H "$A" $B/api/processos/$PID/prazos | campo "['prazos'][0]['id']")
+confere "6 dias úteis desde 12/11/2026 pula 20/11 (vence 23/11)" 2026-11-23 "$(c -X POST -H "$A" -H "$J" -d '{"tipo":"aceite","forma":"uteis","data_inicio":"2026-11-12","dias":6}' $B/api/processos/$PID/prazos | campo "['vencimento']")"
+confere "data certa é guardada como veio" 2026-12-15 "$(c -X POST -H "$A" -H "$J" -d '{"tipo":"outro","descricao":"Reunião com assistente","forma":"data_certa","data_certa":"2026-12-15"}' $B/api/processos/$PID/prazos | campo "['vencimento']")"
+confere "ajuste à mão sem motivo é recusado" 400 "$(cod -X POST -H "$A" -H "$J" -d '{"tipo":"aceite","forma":"uteis","data_inicio":"2026-11-12","dias":5,"ajuste":{"data":"2026-11-24"}}' $B/api/processos/$PID/prazos)"
+confere "ajuste à mão com motivo vale" 2026-11-24 "$(c -X POST -H "$A" -H "$J" -d '{"tipo":"esclarecimentos","forma":"uteis","data_inicio":"2026-11-12","dias":5,"ajuste":{"data":"2026-11-24","motivo":"Feriado local"}}' $B/api/processos/$PID/prazos | campo "['vencimento']")"
+confere "lista geral de abertos traz 4 prazos" 4 "$(c -H "$A" $B/api/prazos | campo "['prazos'].__len__()")"
+confere "lista vem ordenada pelo vencimento" 2026-11-23 "$(c -H "$A" $B/api/prazos | campo "['prazos'][0]['vencimento']")"
+confere "prorrogar para data anterior é recusado" 400 "$(cod -X POST -H "$A" -H "$J" -d '{"modo":"data","nova_data":"2027-01-20","motivo":"teste"}' $B/api/prazos/$ZID/prorrogar)"
+confere "prorrogar sem motivo é recusado" 400 "$(cod -X POST -H "$A" -H "$J" -d '{"modo":"dias","dias":5}' $B/api/prazos/$ZID/prorrogar)"
+confere "prorrogar 5 dias úteis a partir de 26/01/2027 dá 02/02/2027" 2027-02-02 "$(c -X POST -H "$A" -H "$J" -d '{"modo":"dias","dias":5,"motivo":"Deferido pelo juízo"}' $B/api/prazos/$ZID/prorrogar | campo "['vencimento']")"
+confere "histórico do prazo guarda a prorrogação" "2027-01-26" "$(c -H "$A" $B/api/processos/$PID/prazos | campo "['eventos'][0]['de']")"
+confere "concluir" 200 "$(cod -X POST -H "$A" $B/api/prazos/$ZID/concluir)"
+confere "concluído sai da lista de abertos" 3 "$(c -H "$A" $B/api/prazos | campo "['prazos'].__len__()")"
+confere "aparece nos concluídos" 1 "$(c -H "$A" "$B/api/prazos?situacao=concluidos" | campo "['prazos'].__len__()")"
+confere "reabrir (desfazer)" 200 "$(cod -X POST -H "$A" $B/api/prazos/$ZID/reabrir)"
+confere "reaberto volta para os abertos" 4 "$(c -H "$A" $B/api/prazos | campo "['prazos'].__len__()")"
+confere "editar recalcula" 1 "$(c -X PUT -H "$A" -H "$J" -d '{"tipo":"entrega_laudo","forma":"uteis","data_inicio":"2026-12-03","dias":10}' $B/api/prazos/$ZID | campo "['mudancas']")"
+confere "vencimento recalculado na edição" 2026-12-17 "$(c -H "$A" $B/api/processos/$PID/prazos | python3 -c "import sys,json; print([x['vencimento'] for x in json.load(sys.stdin)['prazos'] if x['id']==$ZID][0])")"
+confere "histórico do processo mostra os prazos" 1 "$(c -H "$A" $B/api/processos/$PID | python3 -c "import sys,json; d=json.load(sys.stdin); print(int(any(h['acao']=='prazo' for h in d['historico'])))")"
+confere "excluir prazo" 200 "$(cod -X DELETE -H "$A" $B/api/prazos/$ZID)"
+confere "prazo excluído some" 404 "$(cod -X POST -H "$A" $B/api/prazos/$ZID/concluir)"
+confere "excluir o processo apaga os prazos dele" 0 "$(c -X DELETE -H "$A" -H "$J" -d '{"confirmacao":"5182378-03.2025.8.09.0011"}' $B/api/processos/$PID >/dev/null; c -H "$A" $B/api/prazos | campo "['prazos'].__len__()")"
+
 echo "Sair"
 confere "sair responde ok" 200 "$(cod -X POST -H "$A" $B/api/auth/sair)"
 confere "depois de sair a sessão não vale mais" None "$(c -H "$A" $B/api/auth/eu | campo "['usuario']")"

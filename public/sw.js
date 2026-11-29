@@ -2,8 +2,8 @@
 // Os dados (processos, prazos, valores) nunca ficam guardados aqui: vêm sempre do servidor.
 // Os avisos de prazo entram neste arquivo na Etapa 4.
 
-const APP = 'lm-app-v3';
-const ESSENCIAIS = ['/', '/app.js', '/api.js', '/comum.js', '/processos.js', '/estilo.css', '/vendor/preact-htm.js', '/manifest.webmanifest',
+const APP = 'lm-app-v4';
+const ESSENCIAIS = ['/', '/app.js', '/api.js', '/comum.js', '/processos.js', '/prazos.js', '/estilo.css', '/vendor/preact-htm.js', '/manifest.webmanifest',
   '/icone.svg', '/icone-192.png', '/logo.png'];
 
 self.addEventListener('install', (e) => e.waitUntil((async () => {

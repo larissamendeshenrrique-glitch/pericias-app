@@ -1,9 +1,10 @@
 // Perícias — telas do aplicativo
 // Etapa 1: entrar, criar a senha pelo link de primeiro acesso, estrutura das telas e instalação no aparelho.
-// Etapa 2: processos (as telas ficam em processos.js).
+// Etapa 2: processos (as telas ficam em processos.js). Etapa 3: prazos (prazos.js).
 import { html, render, useState, useEffect } from './vendor/preact-htm.js';
 import { api } from './api.js';
 import { ListaProcessos, FormProcesso, DetalheProcesso, TiposPericia } from './processos.js';
+import { PaginaPrazos } from './prazos.js';
 
 // ---------- utilidades ----------
 
@@ -173,11 +174,7 @@ const PAGINAS = {
     'Distribuição dos processos por status e por estado',
     'Próximos prazos com selo de cor: Vencido, Hoje, Amanhã, N dias',
   ]} />`,
-  '/prazos': () => html`<${EmBreve} titulo="Prazos" etapa="3 e 4" itens=${[
-    'Contagem em dias úteis a partir da intimação, com ajuste à mão',
-    'Avisos 7 dias antes, 3 dias antes, na véspera e no dia, a partir das 10h',
-    'Botão Concluir, prorrogação com histórico e Calendário do iPhone',
-  ]} />`,
+  '/prazos': () => html`<${PaginaPrazos} />`,
   '/financeiro': () => html`<${EmBreve} titulo="Financeiro" etapa="6" itens=${[
     'Honorários propostos, arbitrados, contratados e recebidos',
     'Parcelas, adiantamentos, retenções, despesas e reembolsos',

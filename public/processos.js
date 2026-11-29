@@ -2,13 +2,13 @@
 import { html, useState, useEffect, useMemo } from './vendor/preact-htm.js';
 import {
   UFS, NOME_UF, STATUS, NOME_STATUS, STATUS_ENCERRADOS, POLOS, NOME_POLO,
-  analisarCNJ, mascararCNJ, formatarCNJ, soDigitos,
+  analisarCNJ, mascararCNJ, formatarCNJ, soDigitos, dataBR,
 } from './comum.js';
 import { api } from './api.js';
+import { PrazosDoProcesso } from './prazos.js';
 
 // ---------- utilidades ----------
 
-export const dataBR = (s) => (s ? s.slice(0, 10).split('-').reverse().join('/') : '—');
 const quandoBR = (iso) => new Date(iso).toLocaleString('pt-BR', {
   timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
 });
@@ -293,7 +293,6 @@ export function FormProcesso({ id }) {
 
 const ABAS = [['resumo', 'Resumo'], ['prazos', 'Prazos'], ['fases', 'Fases'], ['financeiro', 'Financeiro'], ['historico', 'Histórico']];
 const EM_BREVE = {
-  prazos: ['Etapas 3 e 4', 'Prazos deste processo, com contagem em dias úteis, avisos e botão Concluir.'],
   fases: ['Etapa 5', 'Checklist das 12 fases da perícia, com barra de progresso.'],
   financeiro: ['Etapa 6', 'Honorários propostos, arbitrados e recebidos, parcelas, retenções e despesas deste processo.'],
 };
@@ -333,6 +332,7 @@ export function DetalheProcesso({ id, aba = 'resumo' }) {
         aria-current=${a === atual ? 'page' : undefined}>${n}</a>`)}
     </nav>
     ${atual === 'resumo' && html`<${Resumo} p=${p} recarregar=${recarregar} />`}
+    ${atual === 'prazos' && html`<${PrazosDoProcesso} id=${id} />`}
     ${atual === 'historico' && html`<${Historico} id=${id} anotacoes=${dados.anotacoes} historico=${dados.historico} recarregar=${recarregar} />`}
     ${EM_BREVE[atual] && html`<div class="cartao"><span class="etiqueta">${EM_BREVE[atual][0]}</span><p>${EM_BREVE[atual][1]}</p></div>`}
   </div>`;
@@ -456,6 +456,7 @@ function Historico({ id, anotacoes, historico, recarregar }) {
             <button class="link-perigo pequeno" onClick=${() => apagarNota(i)}>Apagar anotação</button>`
           : i.acao === 'criado' ? html`<div>Processo cadastrado.</div>`
           : i.acao === 'conferido' ? html`<div>Dados conferidos com os autos.</div>`
+          : i.acao === 'prazo' ? html`<div>${i.detalhes?.texto}</div>`
           : i.acao === 'anotacao_excluida' ? html`<div>Anotação apagada: <em>“${i.detalhes?.texto}”</em></div>`
           : html`<ul class="mudancas">${(i.detalhes || []).map((m) => html`<li><strong>${m.campo}:</strong> ${m.de} → ${m.para}</li>`)}</ul>`}
       </li>`)}
