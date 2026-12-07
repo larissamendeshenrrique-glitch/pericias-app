@@ -237,6 +237,7 @@ export function FormProcesso({ id }) {
 
     <div class="cartao">
       <h2>Datas e situação</h2>
+      <p class="discreto">Ao cadastrar, as fases Nomeação e Aceitação/Honorários já ficam feitas, com estas datas.</p>
       <div class="grade">
         <div class="campo">
           <label for="dn">Data de nomeação</label>

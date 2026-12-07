@@ -212,24 +212,22 @@ export function situacaoPrazo(vencimento, concluido, hoje = hojeBR()) {
 }
 
 // ---------- Etapa 5: fases da perícia ----------
-// As 12 fases, na ordem do trabalho. "prazo" liga a fase ao tipo de prazo correspondente:
+// As 6 fases, na ordem do trabalho (reorganizadas em 07/12/2026). "prazos" liga a fase aos tipos de prazo correspondentes:
 // ao concluir um, o app pergunta se quer concluir o outro (nunca conclui sozinho).
 export const FASES = [
   { id: 'nomeacao', nome: 'Nomeação', controle: 'Confirmar nomeação' },
-  { id: 'aceitacao', nome: 'Aceitação', controle: 'Apresentar manifestação', prazo: 'aceite' },
-  { id: 'honorarios', nome: 'Honorários', controle: 'Elaborar proposta', prazo: 'proposta_honorarios' },
-  { id: 'planejamento', nome: 'Planejamento', controle: 'Definir procedimentos' },
-  { id: 'documentacao', nome: 'Documentação', controle: 'Solicitar documentos' },
-  { id: 'diligencias', nome: 'Diligências', controle: 'Registrar solicitações e respostas' },
-  { id: 'analise', nome: 'Análise', controle: 'Examinar documentos' },
-  { id: 'calculos', nome: 'Cálculos', controle: 'Elaborar memórias de cálculo' },
-  { id: 'quesitos', nome: 'Quesitos', controle: 'Responder individualmente' },
-  { id: 'laudo', nome: 'Laudo', controle: 'Elaborar e revisar' },
-  { id: 'entrega', nome: 'Entrega', controle: 'Protocolar laudo', prazo: 'entrega_laudo' },
-  { id: 'pos_laudo', nome: 'Pós-laudo', controle: 'Responder esclarecimentos', prazo: 'esclarecimentos' },
+  { id: 'aceitacao_honorarios', nome: 'Aceitação/Honorários', controle: 'Aceite, proposta de honorários, planejamento e documentos',
+    prazos: ['aceite', 'proposta_honorarios'] },
+  { id: 'elaboracao_laudo', nome: 'Elaboração de laudo', controle: 'Análise, cálculos, quesitos e redação do laudo' },
+  { id: 'entrega_laudo', nome: 'Entrega de laudo', controle: 'Protocolar laudo', prazos: ['entrega_laudo'] },
+  { id: 'pos_laudo', nome: 'Pós-laudo', controle: 'Responder esclarecimentos', prazos: ['esclarecimentos'] },
+  { id: 'pagamento_honorarios', nome: 'Pagamento de honorários', controle: 'Receber os honorários' },
 ];
+// Fases que já entram feitas no cadastro do processo (decisão da Larissa, 07/12/2026: cadastrar = aceitar a nomeação),
+// com a data informada no cadastro em cada uma.
+export const FASES_DO_CADASTRO = [['nomeacao', 'data_nomeacao'], ['aceitacao_honorarios', 'data_aceitacao']];
 export const FASE_POR_ID = Object.fromEntries(FASES.map((f) => [f.id, f]));
-export const FASE_DO_PRAZO = Object.fromEntries(FASES.filter((f) => f.prazo).map((f) => [f.prazo, f]));
+export const FASE_DO_PRAZO = Object.fromEntries(FASES.flatMap((f) => (f.prazos || []).map((t) => [t, f])));
 
 // Progresso: fases feitas sobre as que se aplicam ao processo.
 export function progressoFases(fases) {

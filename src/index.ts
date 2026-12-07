@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 // @ts-ignore: arquivo JavaScript compartilhado com as telas
 import { analisarCNJ, NOME_UF, NOME_STATUS, NOME_POLO, soDigitos, formatarCNJ, NOME_TIPO_PRAZO, NOME_FORMA,
-  calcularVencimento, somarDiasUteis, dataValida, dataBR as dataBRc, hojeBR as hojeBRc, FASES, FASE_POR_ID,
+  calcularVencimento, somarDiasUteis, dataValida, dataBR as dataBRc, hojeBR as hojeBRc, FASES, FASE_POR_ID, FASES_DO_CADASTRO,
   progressoFases, NOME_TIPO_HONORARIO, NOME_ORIGEM, reais, dividirParcelas, somarMeses, LIMITE_CENTAVOS } from '../public/comum.js';
 
 type Env = { DB: any };
@@ -581,6 +581,13 @@ app.delete('/api/prazos/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+// Cadastrar o processo já é aceitar a nomeação (decisão da Larissa, 07/12/2026): Nomeação e Aceitação/Honorários
+// entram feitas, com as datas que ela informou no cadastro (podem ficar sem data e ser preenchidas depois).
+function fasesDoCadastro(c: C, idSql: string, idBind: unknown, p: any) {
+  return FASES_DO_CADASTRO.map(([fase, campo]: [string, string]) => c.env.DB.prepare(
+    `INSERT INTO fases (processo_id, fase, situacao, data) VALUES (${idSql}, ?, 'feita', ?)`).bind(idBind, fase, p[campo] || null));
+}
+
 app.post('/api/processos', async (c) => {
   const p = await validarProcesso(c, await corpo(c));
   await cnjEmUso(c, p.numero_cnj);
@@ -591,6 +598,7 @@ app.post('/api/processos', async (c) => {
        VALUES (?,?,?,?,?,?,?,?,?,?)`)
       .bind(p.numero_cnj, p.uf, p.tribunal, p.comarca, p.vara, p.tipo_pericia_id, p.juiz, p.data_nomeacao, p.data_aceitacao, p.status),
     ...gravarFilhos(c, ID, p.numero_cnj, p),
+    ...fasesDoCadastro(c, ID, p.numero_cnj, p),
     c.env.DB.prepare(`INSERT INTO processo_historico (processo_id, acao) VALUES (${ID}, 'criado')`).bind(p.numero_cnj),
   ]);
   const novo = await c.env.DB.prepare('SELECT id FROM processos WHERE numero_cnj = ?').bind(p.numero_cnj).first();
@@ -613,6 +621,11 @@ app.put('/api/processos/:id', async (c) => {
     c.env.DB.prepare('DELETE FROM partes WHERE processo_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM advogados WHERE processo_id = ?').bind(id),
     ...gravarFilhos(c, '?', id, p),
+    // data de nomeação/aceitação mudou no cadastro: acompanha na fase, se a fase ainda estiver com a data antiga (ou sem data)
+    ...FASES_DO_CADASTRO.filter(([, campo]: [string, string]) => ((antes as any)[campo] ?? null) !== (p[campo] ?? null))
+      .map(([fase, campo]: [string, string]) => c.env.DB.prepare(
+        `UPDATE fases SET data = ?, atualizado_em = ? WHERE processo_id = ? AND fase = ? AND situacao = 'feita' AND (data IS NULL OR data = ?)`)
+        .bind(p[campo] || null, agora(), id, fase, (antes as any)[campo] ?? null)),
     c.env.DB.prepare(`INSERT INTO processo_historico (processo_id, acao, detalhes) VALUES (?, 'alterado', ?)`)
       .bind(id, JSON.stringify(mudancas)),
   ]);
@@ -1130,6 +1143,7 @@ async function importarUma(env: Env, imp: any) {
                 VALUES (?,?,?,?,?,?,?,?,?,?,'analise')`)
       .bind(p.numero_cnj, p.uf, p.tribunal, p.comarca, p.vara, p.tipo_pericia_id, p.juiz, p.data_nomeacao, p.data_aceitacao, p.status),
     ...gravarFilhos(c, ID, p.numero_cnj, p),
+    ...fasesDoCadastro(c, ID, p.numero_cnj, p),
     db.prepare(`INSERT INTO processo_historico (processo_id, acao, detalhes) VALUES (${ID}, 'importado', ?)`)
       .bind(p.numero_cnj, JSON.stringify({ texto: `Processo cadastrado a partir da análise (${imp.origem === 'colado' ? 'código colado no app' : 'pelo Claude'}). Conferir os dados com os autos.` })),
     ...(observacao ? [db.prepare(`INSERT INTO anotacoes (processo_id, texto) VALUES (${ID}, ?)`).bind(p.numero_cnj, observacao)] : []),

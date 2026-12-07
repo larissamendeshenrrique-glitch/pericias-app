@@ -175,21 +175,30 @@ confere "sobra 1 aparelho" 1 "$(c -H "$A" $B/api/avisos | campo "['inscricoes'].
 echo "Fases (Etapa 5)"
 PF=$(c -X POST -H "$A" -H "$J" -d '{"numero_cnj":"5006310-42.2021.8.13.0525","uf":"MG","status":"em_andamento"}' $B/api/processos | campo "['id']")
 confere "fases exigem login" 401 "$(cod $B/api/processos/$PF/fases)"
-confere "processo novo tem as 12 fases pendentes" 12 "$(c -H "$A" $B/api/processos/$PF/fases | python3 -c "import sys,json; print(sum(f['situacao']=='pendente' for f in json.load(sys.stdin)['fases']))")"
+confere "processo novo tem 6 fases" 6 "$(c -H "$A" $B/api/processos/$PF/fases | python3 -c "import sys,json; print(len(json.load(sys.stdin)['fases']))")"
+confere "cadastrar já marca Nomeação e Aceitação/Honorários como feitas" "nomeacao:feita aceitacao_honorarios:feita elaboracao_laudo:pendente entrega_laudo:pendente pos_laudo:pendente pagamento_honorarios:pendente" "$(c -H "$A" $B/api/processos/$PF/fases | python3 -c "import sys,json; print(' '.join(f['fase']+':'+f['situacao'] for f in json.load(sys.stdin)['fases']))")"
+confere "sem datas no cadastro, as fases ficam sem data" "None None" "$(c -H "$A" $B/api/processos/$PF/fases | python3 -c "import sys,json; f=json.load(sys.stdin)['fases']; print(f[0]['data'], f[1]['data'])")"
 confere "ordem começa em Nomeação" nomeacao "$(c -H "$A" $B/api/processos/$PF/fases | campo "['fases'][0]['fase']")"
 confere "fase inexistente" 404 "$(cod -X PUT -H "$A" -H "$J" -d '{"situacao":"feita"}' $B/api/processos/$PF/fases/inventada)"
 confere "situação inválida" 400 "$(cod -X PUT -H "$A" -H "$J" -d '{"situacao":"talvez"}' $B/api/processos/$PF/fases/nomeacao)"
 confere "data no futuro é recusada" 400 "$(cod -X PUT -H "$A" -H "$J" -d '{"situacao":"feita","data":"2099-01-01"}' $B/api/processos/$PF/fases/nomeacao)"
 confere "marcar feita sem data usa hoje" "$(TZ=America/Sao_Paulo date +%F)" "$(c -X PUT -H "$A" -H "$J" -d '{"situacao":"feita"}' $B/api/processos/$PF/fases/nomeacao >/dev/null; c -H "$A" $B/api/processos/$PF/fases | campo "['fases'][0]['data']")"
-c -o /dev/null -X PUT -H "$A" -H "$J" -d '{"situacao":"feita","data":"2026-11-02"}' $B/api/processos/$PF/fases/aceitacao
-c -o /dev/null -X PUT -H "$A" -H "$J" -d '{"situacao":"nao_se_aplica","observacao":"Sem diligências externas"}' $B/api/processos/$PF/fases/diligencias
-confere "progresso: 2 feitas de 11 que se aplicam" "2/11" "$(c -H "$A" $B/api/processos/$PF/fases | python3 -c "import sys,json; p=json.load(sys.stdin)['progresso']; print(f\"{p['feitas']}/{p['aplicaveis']}\")")"
-confere "progresso aparece na página do processo" 18 "$(c -H "$A" $B/api/processos/$PF | campo "['fases']['pct']")"
-confere "observação guardada" "Sem diligências externas" "$(c -H "$A" $B/api/processos/$PF/fases | campo "['fases'][5]['observacao']")"
-confere "salvar igual não polui o histórico" False "$(c -X PUT -H "$A" -H "$J" -d '{"situacao":"feita","data":"2026-11-02"}' $B/api/processos/$PF/fases/aceitacao | campo "['mudou']")"
-confere "voltar para pendente" 1 "$(c -X PUT -H "$A" -H "$J" -d '{"situacao":"pendente"}' $B/api/processos/$PF/fases/aceitacao >/dev/null; c -H "$A" $B/api/processos/$PF/fases | python3 -c "import sys,json; print(int(json.load(sys.stdin)['fases'][1]['data'] is None))")"
+c -o /dev/null -X PUT -H "$A" -H "$J" -d '{"situacao":"feita","data":"2026-11-02"}' $B/api/processos/$PF/fases/aceitacao_honorarios
+c -o /dev/null -X PUT -H "$A" -H "$J" -d '{"situacao":"nao_se_aplica","observacao":"Sem diligências externas"}' $B/api/processos/$PF/fases/elaboracao_laudo
+confere "progresso: 2 feitas de 5 que se aplicam" "2/5" "$(c -H "$A" $B/api/processos/$PF/fases | python3 -c "import sys,json; p=json.load(sys.stdin)['progresso']; print(f\"{p['feitas']}/{p['aplicaveis']}\")")"
+confere "progresso aparece na página do processo" 40 "$(c -H "$A" $B/api/processos/$PF | campo "['fases']['pct']")"
+confere "observação guardada" "Sem diligências externas" "$(c -H "$A" $B/api/processos/$PF/fases | campo "['fases'][2]['observacao']")"
+confere "salvar igual não polui o histórico" False "$(c -X PUT -H "$A" -H "$J" -d '{"situacao":"feita","data":"2026-11-02"}' $B/api/processos/$PF/fases/aceitacao_honorarios | campo "['mudou']")"
+confere "voltar para pendente" 1 "$(c -X PUT -H "$A" -H "$J" -d '{"situacao":"pendente"}' $B/api/processos/$PF/fases/aceitacao_honorarios >/dev/null; c -H "$A" $B/api/processos/$PF/fases | python3 -c "import sys,json; print(int(json.load(sys.stdin)['fases'][1]['data'] is None))")"
 confere "histórico do processo registra as fases" 4 "$(c -H "$A" $B/api/processos/$PF | python3 -c "import sys,json; print(sum(h['acao']=='fase' for h in json.load(sys.stdin)['historico']))")"
-confere "excluir o processo apaga as fases" 0 "$(c -o /dev/null -X DELETE -H "$A" -H "$J" -d '{"confirmacao":"50063104220218130525"}' $B/api/processos/$PF; sql "SELECT COUNT(*) AS n FROM fases" | grep -o '"n": [0-9]*' | grep -o '[0-9]*$')"
+PD=$(c -X POST -H "$A" -H "$J" -d '{"numero_cnj":"0700001-61.2026.8.07.0001","uf":"DF","data_nomeacao":"2026-11-03","data_aceitacao":"2026-11-10","status":"em_andamento"}' $B/api/processos | campo "['id']")
+confere "datas do cadastro entram nas fases" "2026-11-03 2026-11-10" "$(c -H "$A" $B/api/processos/$PD/fases | python3 -c "import sys,json; f=json.load(sys.stdin)['fases']; print(f[0]['data'], f[1]['data'])")"
+c -o /dev/null -X PUT -H "$A" -H "$J" -d '{"situacao":"feita","data":"2026-11-04"}' $B/api/processos/$PD/fases/nomeacao
+c -o /dev/null -X PUT -H "$A" -H "$J" -d '{"numero_cnj":"0700001-61.2026.8.07.0001","uf":"DF","data_nomeacao":"2026-11-02","data_aceitacao":"2026-11-12","status":"em_andamento"}' $B/api/processos/$PD
+confere "mudar a data de aceitação no cadastro atualiza a fase; data ajustada à mão na fase é mantida" "2026-11-04 2026-11-12" "$(c -H "$A" $B/api/processos/$PD/fases | python3 -c "import sys,json; f=json.load(sys.stdin)['fases']; print(f[0]['data'], f[1]['data'])")"
+c -o /dev/null -X DELETE -H "$A" -H "$J" -d '{"confirmacao":"07000016120268070001"}' $B/api/processos/$PD
+confere "fases antigas não existem mais" 404 "$(cod -X PUT -H "$A" -H "$J" -d '{"situacao":"feita"}' $B/api/processos/$PF/fases/diligencias)"
+confere "excluir o processo apaga as fases" 0 "$(c -o /dev/null -X DELETE -H "$A" -H "$J" -d '{"confirmacao":"50063104220218130525"}' $B/api/processos/$PF; sql "SELECT COUNT(*) AS n FROM fases WHERE processo_id = $PF" | grep -o '"n": [0-9]*' | grep -o '[0-9]*$')"
 
 echo "Financeiro (Etapa 6)"
 PG=$(c -X POST -H "$A" -H "$J" -d '{"numero_cnj":"0721277-22.2024.8.07.0001","uf":"DF","tribunal":"TJDFT","status":"em_andamento"}' $B/api/processos | campo "['id']")
@@ -256,6 +265,7 @@ confere "tipo de perícia ligado pelo nome" "Liquidação/cumprimento de senten�
 confere "partes e advogado vieram" "2 1" "$(echo "$DI" | python3 -c "import sys,json; p=json.load(sys.stdin)['processo']; print(len(p['partes']), len(p['advogados']))")"
 confere "observação virou anotação" "Análise inicial: 10 itens entregues." "$(echo "$DI" | campo "['anotacoes'][0]['texto']")"
 confere "prazo calculado pelas regras do app (5 dias úteis desde 28/10/2026 = 05/11/2026)" 2026-11-05 "$(c -H "$A" $B/api/processos/$PI/prazos | campo "['prazos'][0]['vencimento']")"
+confere "processo da análise também entra com Nomeação (data da nomeação) e Aceitação/Honorários feitas" "feita 2026-10-20 feita None" "$(c -H "$A" $B/api/processos/$PI/fases | python3 -c "import sys,json; f=json.load(sys.stdin)['fases']; print(f[0]['situacao'], f[0]['data'], f[1]['situacao'], f[1]['data'])")"
 confere "aparece no painel para conferir" 1 "$(c -H "$A" $B/api/painel | python3 -c "import sys,json; print(sum(1 for x in json.load(sys.stdin)['para_conferir'] if x['id']==$PI))")"
 confere "colar o mesmo número de novo é recusado" 400 "$(cod -X POST -H "$A" -H "$J" -d "{\"codigo\":$(echo "$IMP" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')}" $B/api/importacoes)"
 RUIM='{"versao":1,"processo":{"numero_cnj":"0711778-19.2026.8.07.0009","partes":[]},"prazos":[{"tipo":"aceite","forma":"uteis","data_inicio":"2026-11-02","dias":999}]}'

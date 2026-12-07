@@ -56,7 +56,8 @@ Não há armazenamento de arquivos: o app não recebe arquivos.
 
 ## Fases (Etapa 5)
 
-- As 12 fases ficam em `public/comum.js` (`FASES`), na ordem do trabalho. Fase sem linha na tabela `fases` está pendente.
+- As 6 fases (reorganizadas em 07/12/2026, migração 0008) ficam em `public/comum.js` (`FASES`), na ordem do trabalho. Fase sem linha na tabela `fases` está pendente.
+- Cadastrar é aceitar a nomeação: Nomeação e Aceitação/Honorários entram feitas no cadastro (manual ou pela análise), com as datas de nomeação e de aceitação do cadastro. Se essas datas mudarem no cadastro, a fase acompanha, a menos que a data tenha sido ajustada à mão na própria fase.
 - Situações: pendente, feita (com data, nunca no futuro) ou "não se aplica". Progresso = feitas / fases que se aplicam.
 - Fases ligadas a prazos: Aceitação ↔ aceite, Honorários ↔ proposta de honorários, Entrega ↔ entrega do laudo,
   Pós-laudo ↔ esclarecimentos. Ao concluir um, a tela PERGUNTA se conclui o outro; o servidor nunca faz isso sozinho.

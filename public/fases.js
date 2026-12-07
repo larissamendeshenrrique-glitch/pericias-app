@@ -1,10 +1,16 @@
-// Perícias — fases da perícia (Etapa 5): checklist das 12 fases com barra de progresso.
+// Perícias — fases da perícia (Etapa 5): checklist das fases com barra de progresso.
 // Fase ligada a um tipo de prazo: ao marcar como feita, o app PERGUNTA se quer concluir o prazo (nunca conclui sozinho).
 import { html, useState, useEffect } from './vendor/preact-htm.js';
 import { api } from './api.js';
 import { FASES, FASE_POR_ID, NOME_TIPO_PRAZO, progressoFases, dataBR, hojeBR } from './comum.js';
 
 const rotuloPrazo = (z) => (z.tipo === 'outro' ? (z.descricao || 'Outro prazo') : `${NOME_TIPO_PRAZO[z.tipo]}${z.descricao ? ` · ${z.descricao}` : ''}`);
+
+const ligada = (def) => {
+  const nomes = (def.prazos || []).map((t) => NOME_TIPO_PRAZO[t].toLowerCase());
+  if (!nomes.length) return '';
+  return ` · ligada ${nomes.length > 1 ? 'aos prazos' : 'ao prazo'} de ${nomes.join(' e ')}`;
+};
 
 export function BarraProgresso({ p, compacta }) {
   if (!p) return null;
@@ -29,9 +35,9 @@ export function FasesDoProcesso({ id, mudou }) {
     setErro(''); setOcupada(fase);
     try {
       await api(`/api/processos/${id}/fases/${fase}`, { method: 'PUT', body: corpo });
-      const tipo = FASE_POR_ID[fase].prazo;
-      if (corpo.situacao === 'feita' && tipo) {
-        for (const z of dados.prazos_abertos.filter((x) => x.tipo === tipo)) {
+      const tipos = FASE_POR_ID[fase].prazos || [];
+      if (corpo.situacao === 'feita' && tipos.length) {
+        for (const z of dados.prazos_abertos.filter((x) => tipos.includes(x.tipo))) {
           if (confirm(`Concluir também o prazo "${rotuloPrazo(z)}", que vence em ${dataBR(z.vencimento)}?`)) {
             await api(`/api/prazos/${z.id}/concluir`, { method: 'POST' });
           }
@@ -73,8 +79,8 @@ export function FasesDoProcesso({ id, mudou }) {
             <button class="fase-nome" onClick=${() => setAberta(aberta === f.fase ? null : f.fase)} aria-expanded=${aberta === f.fase}>
               <strong>${def.nome}</strong>
               <span class="discreto">${def.controle}</span>
-              <span class="fase-situacao">${f.situacao === 'feita' ? `Feita em ${dataBR(f.data)}`
-                : f.situacao === 'nao_se_aplica' ? 'Não se aplica' : 'Pendente'}${def.prazo ? ' · ligada ao prazo de ' + NOME_TIPO_PRAZO[def.prazo].toLowerCase() : ''}</span>
+              <span class="fase-situacao">${f.situacao === 'feita' ? (f.data ? `Feita em ${dataBR(f.data)}` : 'Feita (sem data; toque para informar)')
+                : f.situacao === 'nao_se_aplica' ? 'Não se aplica' : 'Pendente'}${ligada(def)}</span>
               ${f.observacao && html`<span class="fase-obs">${f.observacao}</span>`}
             </button>
           </div>
